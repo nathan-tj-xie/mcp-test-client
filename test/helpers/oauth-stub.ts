@@ -15,8 +15,11 @@ export interface StubTokenCall {
 export interface StubOAuthServerOptions {
   clientId?: string;
   clientSecret?: string;
+  assistantAppId?: string;
+  assistantAppSecret?: string;
   expectedResource?: string;
   accessTokenTtlSeconds?: number;
+  appTokenTtlSeconds?: number;
   now?: () => number;
   failWellKnown?: boolean;
   wellKnownStatus?: number;
@@ -125,8 +128,11 @@ export async function startStubOAuthServer(
 ): Promise<StubOAuthServer> {
   const expectedClientId = options.clientId ?? 'source_client_test';
   const expectedClientSecret = options.clientSecret ?? 'source_secret_test';
+  const expectedAppId = options.assistantAppId ?? expectedClientId;
+  const expectedAppSecret = options.assistantAppSecret ?? expectedClientSecret;
   const expectedResource = options.expectedResource;
   const accessTokenTtlSeconds = options.accessTokenTtlSeconds ?? 900;
+  const appTokenTtlSeconds = options.appTokenTtlSeconds ?? 7200;
   const now = options.now ?? (() => Date.now());
   const requireResource = options.requireResource ?? true;
 
@@ -187,6 +193,40 @@ export async function startStubOAuthServer(
         clientAuth,
       });
 
+      const grantType = body.grant_type;
+      if (grantType === 'client_credentials') {
+        if (
+          clientAuth.clientId !== expectedAppId ||
+          clientAuth.clientSecret !== expectedAppSecret
+        ) {
+          sendJson(res, 401, {
+            error: 'invalid_client',
+            error_description: 'Invalid assistant credentials',
+          });
+          return;
+        }
+
+        if (requireResource && !body.resource) {
+          sendJson(res, 400, {
+            error: 'invalid_target',
+            error_description: 'resource parameter is required for client_credentials grant',
+          });
+          return;
+        }
+
+        if (expectedResource && body.resource !== expectedResource) {
+          sendJson(res, 400, {
+            error: 'invalid_target',
+            error_description: 'resource does not match allowed MCP server',
+          });
+          return;
+        }
+
+        const issued = issueAppToken(body.scope || 'mcp', body.resource || expectedResource || '');
+        sendJson(res, 200, issued);
+        return;
+      }
+
       if (
         clientAuth.clientId !== expectedClientId ||
         clientAuth.clientSecret !== expectedClientSecret
@@ -198,7 +238,6 @@ export async function startStubOAuthServer(
         return;
       }
 
-      const grantType = body.grant_type;
       if (grantType === 'authorization_code') {
         const codeRecord = authCodes.get(body.code ?? '');
         if (!codeRecord || codeRecord.used) {
@@ -395,6 +434,34 @@ export async function startStubOAuthServer(
       refresh_token: refreshToken,
       token_type: 'Bearer',
       expires_in: accessTokenTtlSeconds,
+      scope,
+    };
+  }
+
+  function issueAppToken(scope: string, resource: string) {
+    tokenSeq += 1;
+    const iat = Math.floor(now() / 1000);
+    const exp = iat + appTokenTtlSeconds;
+    const claims: Record<string, unknown> = {
+      iss: issuer,
+      sub: expectedAppId,
+      identity: 'app',
+      entry: 'im',
+      app_id: expectedAppId,
+      domain_id: 'domain_ent_888',
+      aud: resource,
+      scope,
+      iat,
+      exp,
+      jti: `jti_app_${tokenSeq}`,
+    };
+    const accessToken = createUnsignedJwt(claims);
+    activeAccessTokens.set(accessToken, claims);
+
+    return {
+      access_token: accessToken,
+      token_type: 'Bearer',
+      expires_in: appTokenTtlSeconds,
       scope,
     };
   }

@@ -78,6 +78,11 @@ export function registerAgentRoutes(router: Router, agentService: AgentService):
     sendJson(res, 200, status);
   });
 
+  router.delete('/api/agent/app-token', ({ res }) => {
+    const status = agentService.clearAppTokenCache();
+    sendJson(res, 200, status);
+  });
+
   router.get('/api/agent/sessions', ({ res }) => {
     sendJson(res, 200, {
       sessions: agentService.listSessions(),

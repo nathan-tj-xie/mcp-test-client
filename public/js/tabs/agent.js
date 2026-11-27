@@ -8,9 +8,31 @@ const SOCKET_STATUS_META = {
   error: { label: '连接异常', pillClass: 'is-error' },
 };
 
+const IDENTITY_MODE_OPTIONS = [
+  {
+    value: 'im_user_only',
+    title: '仅用户身份令牌',
+    badge: '默认',
+    desc: '仅提取入站事件的 event.user_token 调用轻推 MCP；缺失时不回退，且不透传群聊 _meta。',
+  },
+  {
+    value: 'im_user_with_app_fallback',
+    title: '优先用户身份，缺失回退应用身份',
+    badge: '自动回退',
+    desc: '优先使用 event.user_token；缺失时自动以助理凭证走 client_credentials 换取应用身份令牌。',
+  },
+  {
+    value: 'app_only',
+    title: '强制使用应用身份令牌',
+    badge: '应用身份',
+    desc: '始终使用缓存的应用身份令牌（提前 60 秒续取）；群聊调用时自动透传 _meta["qingtui/channel_id"]。',
+  },
+];
+
 /**
  * 「测试智能体」控制台工作区
- * 负责轻推助理长连接启停、连接状态与错误观测、可见范围白名单控制及活跃会话管理。
+ * 负责轻推助理长连接启停、MCP 身份模式切换、IM 用户身份令牌与应用身份令牌诊断、
+ * 可见范围白名单控制及活跃会话管理。
  */
 export function createAgentTab(container, ctx) {
   let status = null;
@@ -46,12 +68,34 @@ export function createAgentTab(container, ctx) {
     if (
       event.type === 'socket' ||
       event.type === 'inbound' ||
+      event.type === 'token' ||
+      event.type === 'mcp' ||
+      event.type === 'llm' ||
       event.type === 'outbound' ||
       event.type === 'system'
     ) {
       scheduleLiveRefresh();
     }
   }
+
+  function updateTokenCountdownsInPlace() {
+    const userExpMs = status?.lastInboundUserToken?.decoded?.expiresAtMs ?? null;
+    updateCountdownBadge(
+      container.querySelector('#agent-user-token-countdown'),
+      userExpMs,
+    );
+
+    const appExpMs = status?.appTokenCache?.cached
+      ? status.appTokenCache.expiresAtMs ?? null
+      : null;
+    updateCountdownBadge(
+      container.querySelector('#agent-app-token-countdown'),
+      appExpMs,
+    );
+  }
+
+  // 每秒局部更新令牌过期倒计时，避免重建页面交互焦点
+  setInterval(updateTokenCountdownsInPlace, 1000);
 
   function render() {
     const profile = ctx.getActiveProfile();
@@ -83,6 +127,19 @@ export function createAgentTab(container, ctx) {
       tokenSource: null,
     };
     const sessions = Array.isArray(status?.sessions) ? status.sessions : [];
+    const lastUserToken = status?.lastInboundUserToken ?? null;
+    const appTokenCache = status?.appTokenCache ?? {
+      cached: false,
+      tokenEndpoint: null,
+      resource: profile.endpoints.mcpEndpoint || null,
+      issuedAt: null,
+      expiresAt: null,
+      expiresAtMs: null,
+      remainingSeconds: null,
+      isExpired: null,
+      tokenPreview: null,
+      decoded: null,
+    };
 
     const missingFields = [];
     if (!profile.assistant.appid?.trim()) missingFields.push('助理 appid');
@@ -95,6 +152,13 @@ export function createAgentTab(container, ctx) {
         ? '已连接（已认证）'
         : statusMeta.label;
     const isActive = conn.status !== 'disconnected';
+
+    const userClaims = lastUserToken?.decoded?.claims ?? null;
+    const userRemaining = computeRemaining(lastUserToken?.decoded?.expiresAtMs ?? null);
+    const appClaims = appTokenCache.decoded?.claims ?? null;
+    const appRemaining = appTokenCache.cached
+      ? computeRemaining(appTokenCache.expiresAtMs ?? null)
+      : null;
 
     container.innerHTML = `
       <div class="agent-console">
@@ -109,7 +173,7 @@ export function createAgentTab(container, ctx) {
                 </span>
               </div>
               <p class="agent-subtitle">
-                以当前激活方案的助理凭证接入轻推消息代理，接收单聊与群聊 @助理 消息并调用共享大模型回复。
+                以当前激活方案的助理凭证接入轻推消息代理，接收单聊与群聊 @助理 消息，结合轻推 MCP 工具与共享大模型执行多轮对话（上限 8 轮）。
               </p>
             </div>
             <div class="agent-head-actions">
@@ -171,16 +235,160 @@ export function createAgentTab(container, ctx) {
               <span class="agent-spec-value is-mono">${escapeHtml(profile.endpoints.socketUrl || '未填写')}</span>
             </div>
             <div class="agent-spec-item">
+              <span class="agent-spec-label">轻推 MCP Server 地址</span>
+              <span class="agent-spec-value is-mono">${escapeHtml(profile.endpoints.mcpEndpoint || '未配置')}</span>
+            </div>
+            <div class="agent-spec-item">
               <span class="agent-spec-label">共享大模型</span>
               <span class="agent-spec-value is-mono">${escapeHtml(profile.llm.model || '未配置')} (${escapeHtml(profile.llm.baseUrl || '未配置')})</span>
             </div>
             <div class="agent-spec-item">
-              <span class="agent-spec-label">开放平台 REST 地址</span>
-              <span class="agent-spec-value is-mono">${escapeHtml(conn.openUrl || profile.endpoints.openApiBaseUrl || '未填写')}</span>
-            </div>
-            <div class="agent-spec-item">
               <span class="agent-spec-label">建连时间</span>
               <span class="agent-spec-value is-mono">${escapeHtml(conn.connectedAt ? formatDateTime(conn.connectedAt) : '—')}</span>
+            </div>
+          </div>
+        </section>
+
+        <section class="agent-panel" aria-label="轻推 MCP 身份策略与令牌诊断">
+          <div class="agent-panel-head">
+            <div class="agent-head-main">
+              <div class="agent-title-row">
+                <h3>轻推 MCP 身份模式与令牌诊断</h3>
+                <span class="badge">${escapeHtml(formatIdentityModeShort(settings.identityMode))}</span>
+              </div>
+              <p class="agent-subtitle">
+                无状态 Streamable HTTP 调用轻推 MCP；群聊 <code>_meta["qingtui/channel_id"]</code> 仅在使用应用身份令牌时自动透传，使用用户身份令牌时绝不附加。
+              </p>
+            </div>
+            <div class="agent-head-actions">
+              <button
+                type="button"
+                class="btn btn-sm"
+                id="agent-clear-app-token-btn"
+                ${busyAction || !appTokenCache.cached ? 'disabled' : ''}
+              >
+                ${busyAction === 'clear-app-token' ? '清除中...' : '清除应用令牌缓存'}
+              </button>
+            </div>
+          </div>
+
+          <div class="agent-mode-grid" role="radiogroup" aria-label="MCP 身份模式">
+            ${IDENTITY_MODE_OPTIONS.map((opt) => {
+              const selected = settings.identityMode === opt.value;
+              return `
+                <button
+                  type="button"
+                  class="agent-mode-card ${selected ? 'is-selected' : ''}"
+                  data-identity-mode="${opt.value}"
+                  role="radio"
+                  aria-checked="${selected ? 'true' : 'false'}"
+                  ${busyAction ? 'disabled' : ''}
+                >
+                  <div class="agent-mode-card-head">
+                    <span class="agent-mode-title">${escapeHtml(opt.title)}</span>
+                    <span class="badge ${selected ? 'badge-active' : ''}">${escapeHtml(opt.badge)}</span>
+                  </div>
+                  <p class="agent-mode-desc">${escapeHtml(opt.desc)}</p>
+                </button>
+              `;
+            }).join('')}
+          </div>
+
+          <div class="agent-token-split">
+            <div class="agent-token-pane">
+              <div class="agent-token-pane-head">
+                <div class="agent-token-pane-title">
+                  <span>最近入站 IM 用户身份令牌</span>
+                  <span class="agent-token-code">event.user_token</span>
+                </div>
+                ${
+                  lastUserToken
+                    ? `<span id="agent-user-token-countdown" class="agent-countdown-chip ${countdownClass(userRemaining)}">${escapeHtml(formatCountdown(userRemaining))}</span>`
+                    : '<span class="badge">尚未收到</span>'
+                }
+              </div>
+              ${
+                lastUserToken
+                  ? `
+                    <div class="agent-claims-grid">
+                      <div class="agent-claim-cell">
+                        <span class="agent-claim-key">sub</span>
+                        <span class="agent-claim-val is-mono">${escapeHtml(userClaims?.sub ?? '—')}</span>
+                      </div>
+                      <div class="agent-claim-cell">
+                        <span class="agent-claim-key">identity / entry</span>
+                        <span class="agent-claim-val is-mono">${escapeHtml(userClaims?.identity ?? '—')} / ${escapeHtml(userClaims?.entry ?? '—')}</span>
+                      </div>
+                      <div class="agent-claim-cell">
+                        <span class="agent-claim-key">app_id</span>
+                        <span class="agent-claim-val is-mono">${escapeHtml(userClaims?.app_id ?? '—')}</span>
+                      </div>
+                      <div class="agent-claim-cell">
+                        <span class="agent-claim-key">domain_id</span>
+                        <span class="agent-claim-val is-mono">${escapeHtml(userClaims?.domain_id ?? '—')}</span>
+                      </div>
+                      <div class="agent-claim-cell">
+                        <span class="agent-claim-key">来源会话</span>
+                        <span class="agent-claim-val is-mono">${escapeHtml(lastUserToken.sessionKey)}</span>
+                      </div>
+                      <div class="agent-claim-cell">
+                        <span class="agent-claim-key">过期时间（exp）</span>
+                        <span class="agent-claim-val is-mono">${escapeHtml(lastUserToken.decoded?.expiresAt ? formatDateTime(lastUserToken.decoded.expiresAt) : '—')}</span>
+                      </div>
+                    </div>
+                  `
+                  : `
+                    <div class="agent-token-empty">
+                      收到携带 <code>event.user_token</code> 的单聊或群聊 @助理 事件后，将在此实时展示 JWT 解码 claims（sub、identity、entry、app_id、domain_id 与 exp 倒计时）。
+                    </div>
+                  `
+              }
+            </div>
+
+            <div class="agent-token-pane">
+              <div class="agent-token-pane-head">
+                <div class="agent-token-pane-title">
+                  <span>应用身份令牌缓存</span>
+                  <span class="agent-token-code">client_credentials</span>
+                </div>
+                ${
+                  appTokenCache.cached
+                    ? `<span id="agent-app-token-countdown" class="agent-countdown-chip ${countdownClass(appRemaining)}">${escapeHtml(formatCountdown(appRemaining))}</span>`
+                    : '<span class="badge">未缓存</span>'
+                }
+              </div>
+              ${
+                appTokenCache.cached
+                  ? `
+                    <div class="agent-claims-grid">
+                      <div class="agent-claim-cell">
+                        <span class="agent-claim-key">app_id / identity</span>
+                        <span class="agent-claim-val is-mono">${escapeHtml(appClaims?.app_id ?? profile.assistant.appid ?? '—')} / ${escapeHtml(appClaims?.identity ?? 'app')}</span>
+                      </div>
+                      <div class="agent-claim-cell">
+                        <span class="agent-claim-key">续取策略</span>
+                        <span class="agent-claim-val">到期前 60 秒自动续取</span>
+                      </div>
+                      <div class="agent-claim-cell agent-claim-wide">
+                        <span class="agent-claim-key">resource（MCP 地址）</span>
+                        <span class="agent-claim-val is-mono">${escapeHtml(appTokenCache.resource || '—')}</span>
+                      </div>
+                      <div class="agent-claim-cell">
+                        <span class="agent-claim-key">签发时间</span>
+                        <span class="agent-claim-val is-mono">${escapeHtml(appTokenCache.issuedAt ? formatDateTime(appTokenCache.issuedAt) : '—')}</span>
+                      </div>
+                      <div class="agent-claim-cell">
+                        <span class="agent-claim-key">过期时间</span>
+                        <span class="agent-claim-val is-mono">${escapeHtml(appTokenCache.expiresAt ? formatDateTime(appTokenCache.expiresAt) : '—')}</span>
+                      </div>
+                    </div>
+                  `
+                  : `
+                    <div class="agent-token-empty">
+                      当前尚未缓存应用身份令牌。切换为「优先用户身份，缺失回退应用身份」或「强制使用应用身份令牌」并触发 MCP 调用后，将自动向 OAuth <code>token_endpoint</code> 换取并缓存。
+                    </div>
+                  `
+              }
             </div>
           </div>
         </section>
@@ -371,6 +579,41 @@ export function createAgentTab(container, ctx) {
       }
     });
 
+    container.querySelectorAll('[data-identity-mode]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const nextMode = btn.dataset.identityMode;
+        const currentMode = status?.settings?.identityMode ?? ctx.getActiveProfile()?.agentSettings?.identityMode;
+        if (!nextMode || nextMode === currentMode) return;
+        busyAction = 'identity-mode';
+        render();
+        try {
+          status = await api.updateAgentSettings({ identityMode: nextMode });
+          await ctx.reloadConfig();
+          ctx.toast(`已切换 MCP 身份模式：${formatIdentityModeShort(nextMode)}`);
+        } catch (err) {
+          ctx.toast(`切换身份模式失败：${err.message}`, true);
+          await loadStatus(true);
+        } finally {
+          busyAction = '';
+          render();
+        }
+      });
+    });
+
+    container.querySelector('#agent-clear-app-token-btn')?.addEventListener('click', async () => {
+      busyAction = 'clear-app-token';
+      render();
+      try {
+        status = await api.clearAgentAppToken();
+        ctx.toast('已清除应用身份令牌本地缓存');
+      } catch (err) {
+        ctx.toast(`清除缓存失败：${err.message}`, true);
+      } finally {
+        busyAction = '';
+        render();
+      }
+    });
+
     container.querySelector('#agent-whitelist-toggle')?.addEventListener('change', async (e) => {
       const enabled = Boolean(e.target.checked);
       busyAction = 'settings';
@@ -460,6 +703,48 @@ export function createAgentTab(container, ctx) {
     },
     handleLiveEvent,
   };
+}
+
+function computeRemaining(expiresAtMs) {
+  if (typeof expiresAtMs !== 'number' || !Number.isFinite(expiresAtMs)) return null;
+  return Math.floor((expiresAtMs - Date.now()) / 1000);
+}
+
+function updateCountdownBadge(el, expiresAtMs) {
+  if (!el || typeof expiresAtMs !== 'number') return;
+  const remaining = computeRemaining(expiresAtMs);
+  el.textContent = formatCountdown(remaining);
+  el.classList.remove('is-live', 'is-warn', 'is-expired');
+  const cls = countdownClass(remaining);
+  if (cls) {
+    el.classList.add(cls);
+  }
+}
+
+function countdownClass(remaining) {
+  if (remaining === null) return '';
+  if (remaining <= 0) return 'is-expired';
+  if (remaining < 60) return 'is-warn';
+  return 'is-live';
+}
+
+function formatCountdown(remaining) {
+  if (remaining === null) return '无 exp';
+  if (remaining <= 0) return '已过期';
+  const hours = Math.floor(remaining / 3600);
+  const mins = Math.floor((remaining % 3600) / 60);
+  const secs = remaining % 60;
+  const pad = (n) => String(n).padStart(2, '0');
+  if (hours > 0) {
+    return `剩余 ${pad(hours)}:${pad(mins)}:${pad(secs)}`;
+  }
+  return `剩余 ${pad(mins)}:${pad(secs)}`;
+}
+
+function formatIdentityModeShort(mode) {
+  if (mode === 'im_user_with_app_fallback') return '优先用户身份，缺失回退应用身份';
+  if (mode === 'app_only') return '强制使用应用身份令牌';
+  return '仅用户身份令牌';
 }
 
 function formatTokenSource(source) {

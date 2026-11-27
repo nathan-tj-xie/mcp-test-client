@@ -101,6 +101,11 @@ export const api = {
       method: 'POST',
     });
   },
+  clearAgentAppToken() {
+    return requestJson('/api/agent/app-token', {
+      method: 'DELETE',
+    });
+  },
   clearAgentSessions() {
     return requestJson('/api/agent/sessions', {
       method: 'DELETE',

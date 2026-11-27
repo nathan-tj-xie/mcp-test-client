@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { AgentService } from '../agent/service.js';
 import { ConfigStore } from '../config/store.js';
 import { ConnectorOAuthService } from '../connector/oauthService.js';
+import { QingtuiMcpClient } from '../mcp/client.js';
 import {
   DEFAULT_MAX_OBSERVABILITY_EVENTS,
   ObservabilityBus,
@@ -59,6 +60,7 @@ export interface AppInstance {
   readonly configStore: ConfigStore;
   readonly observability: ObservabilityBus;
   readonly socketAdapter: QingtuiSocketAdapter;
+  readonly mcpClient: QingtuiMcpClient;
   readonly connectorOAuth: ConnectorOAuthService;
   readonly agentService: AgentService;
   readonly now: () => number;
@@ -80,6 +82,7 @@ export function createApp(options: CreateAppOptions = {}): AppInstance {
     now,
   });
   const socketAdapter = options.socketAdapter ?? new RealQingtuiSocketAdapter();
+  const mcpClient = new QingtuiMcpClient({ now });
   const connectorOAuth = new ConnectorOAuthService({
     configStore,
     observability,
@@ -89,6 +92,7 @@ export function createApp(options: CreateAppOptions = {}): AppInstance {
     configStore,
     observability,
     socketAdapter,
+    mcpClient,
     now,
   });
   const router = new Router();
@@ -175,6 +179,7 @@ export function createApp(options: CreateAppOptions = {}): AppInstance {
     configStore,
     observability,
     socketAdapter,
+    mcpClient,
     connectorOAuth,
     agentService,
     now,

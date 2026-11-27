@@ -92,6 +92,13 @@ export function createAgentTab(container, ctx) {
       container.querySelector('#agent-app-token-countdown'),
       appExpMs,
     );
+
+    container.querySelectorAll('[data-pending-auth-expires]').forEach((el) => {
+      const expiresAtMs = Number(el.dataset.pendingAuthExpires);
+      if (Number.isFinite(expiresAtMs)) {
+        updateCountdownBadge(el, expiresAtMs);
+      }
+    });
   }
 
   // 每秒局部更新令牌过期倒计时，避免重建页面交互焦点
@@ -127,6 +134,9 @@ export function createAgentTab(container, ctx) {
       tokenSource: null,
     };
     const sessions = Array.isArray(status?.sessions) ? status.sessions : [];
+    const pendingAuthRequests = Array.isArray(status?.pendingAuthRequests)
+      ? status.pendingAuthRequests
+      : [];
     const lastUserToken = status?.lastInboundUserToken ?? null;
     const appTokenCache = status?.appTokenCache ?? {
       cached: false,
@@ -393,6 +403,124 @@ export function createAgentTab(container, ctx) {
           </div>
         </section>
 
+        <section
+          class="agent-panel ${pendingAuthRequests.length > 0 ? 'is-pending-auth-active' : ''}"
+          aria-label="挂起中的授权请求"
+        >
+          <div class="agent-panel-head">
+            <div class="agent-head-main">
+              <div class="agent-title-row">
+                <h3>挂起中的授权请求</h3>
+                <span class="badge ${pendingAuthRequests.length > 0 ? 'badge-warn' : ''}">
+                  ${pendingAuthRequests.length} 条待处理
+                </span>
+              </div>
+              <p class="agent-subtitle">
+                调用轻推 MCP 返回 <code>USER_NOT_AUTHORIZED</code> 时立即发回授权链接并按原提问 <code>event_id</code> 挂起 2 小时；收到 <code>mcp_auth_result</code> 后自动用重签的用户身份令牌重试并续答。
+              </p>
+            </div>
+            <div class="agent-head-actions">
+              <button
+                type="button"
+                class="btn btn-sm btn-danger"
+                id="agent-clear-all-pending-auth-btn"
+                ${busyAction || pendingAuthRequests.length === 0 ? 'disabled' : ''}
+              >
+                ${busyAction === 'clear-all-pending-auth' ? '清理中...' : '清空全部授权请求'}
+              </button>
+            </div>
+          </div>
+
+          ${
+            pendingAuthRequests.length === 0
+              ? `
+                <div class="agent-empty-state">
+                  当前没有挂起中的授权请求。当单聊或群聊工具调用缺少用户授权时，系统会自动发送授权链接并在此跟踪待续答上下文与 2 小时剩余有效期。
+                </div>
+              `
+              : `
+                <div class="agent-table-wrap">
+                  <table class="agent-session-table">
+                    <thead>
+                      <tr>
+                        <th>场景与会话</th>
+                        <th>原提问 event_id</th>
+                        <th>待授权工具</th>
+                        <th>提问预览</th>
+                        <th>剩余有效期</th>
+                        <th>操作</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${pendingAuthRequests
+                        .map((item) => {
+                          const remaining = computeRemaining(item.expiresAtMs);
+                          const toolsList =
+                            Array.isArray(item.pendingTools) && item.pendingTools.length > 0
+                              ? item.pendingTools
+                              : (item.toolNames ?? []).map((name) => ({
+                                  toolName: name,
+                                  authUrl: null,
+                                }));
+                          return `
+                            <tr>
+                              <td>
+                                <div class="agent-pending-meta">
+                                  <span class="badge ${item.chatType === 'group' ? 'badge-group' : 'badge-direct'}">
+                                    ${item.chatType === 'group' ? '群聊' : '单聊'}
+                                  </span>
+                                  <span class="is-mono">${escapeHtml(item.sessionKey)}</span>
+                                </div>
+                              </td>
+                              <td class="is-mono">${escapeHtml(item.originalEventId)}</td>
+                              <td>
+                                <div class="agent-tool-chip-list">
+                                  ${toolsList
+                                    .map(
+                                      (tool) => `
+                                        <span class="agent-tool-chip">
+                                          <span class="is-mono">${escapeHtml(tool.toolName)}</span>
+                                          ${
+                                            tool.authUrl
+                                              ? `<a class="agent-auth-link-inline" href="${escapeAttr(tool.authUrl)}" target="_blank" rel="noopener noreferrer">授权链接</a>`
+                                              : ''
+                                          }
+                                        </span>
+                                      `,
+                                    )
+                                    .join('')}
+                                </div>
+                              </td>
+                              <td class="agent-preview-cell">${escapeHtml(item.userTextPreview || '—')}</td>
+                              <td>
+                                <span
+                                  class="agent-countdown-chip ${countdownClass(remaining)}"
+                                  data-pending-auth-expires="${escapeAttr(item.expiresAtMs)}"
+                                >
+                                  ${escapeHtml(formatCountdown(remaining))}
+                                </span>
+                              </td>
+                              <td>
+                                <button
+                                  type="button"
+                                  class="btn btn-sm"
+                                  data-clear-pending-auth="${escapeAttr(item.originalEventId)}"
+                                  ${busyAction ? 'disabled' : ''}
+                                >
+                                  清理
+                                </button>
+                              </td>
+                            </tr>
+                          `;
+                        })
+                        .join('')}
+                    </tbody>
+                  </table>
+                </div>
+              `
+          }
+        </section>
+
         <section class="agent-panel" aria-label="可见范围白名单策略">
           <div class="agent-panel-head">
             <div class="agent-head-main">
@@ -612,6 +740,46 @@ export function createAgentTab(container, ctx) {
         busyAction = '';
         render();
       }
+    });
+
+    container
+      .querySelector('#agent-clear-all-pending-auth-btn')
+      ?.addEventListener('click', async () => {
+        busyAction = 'clear-all-pending-auth';
+        render();
+        try {
+          const res = await api.clearAgentPendingAuthRequests();
+          if (status) {
+            status = { ...status, pendingAuthRequests: res.pendingAuthRequests };
+          }
+          ctx.toast(`已清理全部挂起的授权请求（共 ${res.clearedCount} 条）`);
+        } catch (err) {
+          ctx.toast(`清理挂起授权请求失败：${err.message}`, true);
+        } finally {
+          busyAction = '';
+          render();
+        }
+      });
+
+    container.querySelectorAll('[data-clear-pending-auth]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const eventId = btn.dataset.clearPendingAuth;
+        if (!eventId) return;
+        busyAction = 'clear-one-pending-auth';
+        render();
+        try {
+          const res = await api.clearAgentPendingAuthRequest(eventId);
+          if (status) {
+            status = { ...status, pendingAuthRequests: res.pendingAuthRequests };
+          }
+          ctx.toast(`已清理挂起的授权请求 ${eventId}`);
+        } catch (err) {
+          ctx.toast(`清理挂起授权请求失败：${err.message}`, true);
+        } finally {
+          busyAction = '';
+          render();
+        }
+      });
     });
 
     container.querySelector('#agent-whitelist-toggle')?.addEventListener('change', async (e) => {

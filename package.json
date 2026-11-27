@@ -1,0 +1,22 @@
+{
+  "name": "mcp-test-client",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "轻推 MCP 与 IM 长连接本地测试客户端",
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "start": "node dist/src/index.js",
+    "test": "tsc && node --test 'dist/test/**/*.test.js'"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@qingtui/socket-sdk": "^1.1.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2"
+  }
+}

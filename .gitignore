@@ -1,0 +1,12 @@
+# 依赖与构建产物
+node_modules/
+dist/
+
+# 本地持久化配置与令牌状态文件
+.mcp-test-client/
+data/
+*.local.json
+
+# 系统与日志
+.DS_Store
+*.log

@@ -1,0 +1,63 @@
+:root {
+  /* 核心调色板（Precision Instrument / Daylight Engineering Workbench） */
+  --bg-canvas: #f3f5f8;
+  --bg-surface: #ffffff;
+  --bg-subtle: #ebf0f6;
+  --bg-code: #f6f8fb;
+  --ink-primary: #141b24;
+  --ink-secondary: #435063;
+  --ink-muted: #68778c;
+
+  /* 信号与语义色 */
+  --accent-signal: #1d4ed8;
+  --accent-signal-hover: #1e40af;
+  --accent-signal-soft: #e8effe;
+  --accent-live: #0d9488;
+  --accent-live-soft: #e6f7f5;
+  --status-warn: #b45309;
+  --status-warn-soft: #fef3c7;
+  --status-danger: #b91c1c;
+  --status-danger-soft: #fee2e2;
+
+  /* 观测事件类型标签色 */
+  --tag-socket-bg: #e0f2fe;
+  --tag-socket-ink: #0369a1;
+  --tag-inbound-bg: #e6f7f5;
+  --tag-inbound-ink: #0f766e;
+  --tag-token-bg: #fef3c7;
+  --tag-token-ink: #92400e;
+  --tag-mcp-bg: #e8effe;
+  --tag-mcp-ink: #1d4ed8;
+  --tag-llm-bg: #f3e8ff;
+  --tag-llm-ink: #6b21a8;
+  --tag-outbound-bg: #dcfce7;
+  --tag-outbound-ink: #166534;
+  --tag-oauth-bg: #ffedd5;
+  --tag-oauth-ink: #9a3412;
+  --tag-system-bg: #edf1f7;
+  --tag-system-ink: #334155;
+
+  /* 边框与层级 */
+  --border-hairline: #d8e0ea;
+  --border-strong: #b8c4d4;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+
+  /* 字体 */
+  --font-sans: 'IBM Plex Sans', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: 'JetBrains Mono', 'SFMono-Regular', ui-monospace, Menlo, Consolas, monospace;
+
+  /* 布局尺寸 */
+  --topbar-height: 52px;
+  --nav-height: 44px;
+  --obs-width: 440px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

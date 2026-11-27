@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>轻推 MCP 与 IM 长连接本地测试客户端</title>
+    <link rel="stylesheet" href="/styles/tokens.css" />
+    <link rel="stylesheet" href="/styles/layout.css" />
+    <link rel="stylesheet" href="/styles/components.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="brand-group">
+          <h1 class="brand-title">轻推 MCP 测试客户端</h1>
+          <span class="brand-subtitle">IM 长连接、MCP 与连接器本地联调控制台</span>
+        </div>
+
+        <div class="topbar-controls">
+          <label class="active-profile-control">
+            <span>当前激活方案</span>
+            <select id="global-profile-select" class="active-profile-select" aria-label="当前激活配置方案"></select>
+          </label>
+
+          <span id="sse-status-pill" class="status-pill" title="全链路实时观测 SSE 连接状态">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span id="sse-status-text">观测连接中</span>
+          </span>
+
+          <button id="toggle-obs-btn" type="button" class="btn btn-sm" aria-expanded="true">
+            收起观测面板
+          </button>
+        </div>
+      </header>
+
+      <nav class="nav-strip" aria-label="主功能模块">
+        <div class="nav-tabs" role="tablist">
+          <button
+            type="button"
+            class="nav-tab"
+            role="tab"
+            id="nav-tab-config"
+            data-tab="config"
+            aria-selected="true"
+            aria-controls="tab-config"
+          >
+            全局配置与预设
+          </button>
+          <button
+            type="button"
+            class="nav-tab"
+            role="tab"
+            id="nav-tab-agent"
+            data-tab="agent"
+            aria-selected="false"
+            aria-controls="tab-agent"
+          >
+            测试智能体
+          </button>
+          <button
+            type="button"
+            class="nav-tab"
+            role="tab"
+            id="nav-tab-connector"
+            data-tab="connector"
+            aria-selected="false"
+            aria-controls="tab-connector"
+          >
+            连接器测试台
+          </button>
+        </div>
+      </nav>
+
+      <div id="workspace-body" class="workspace-body">
+        <main class="workbench-main">
+          <section
+            id="tab-config"
+            class="tab-panel is-active"
+            role="tabpanel"
+            aria-labelledby="nav-tab-config"
+          ></section>
+          <section
+            id="tab-agent"
+            class="tab-panel"
+            role="tabpanel"
+            aria-labelledby="nav-tab-agent"
+          ></section>
+          <section
+            id="tab-connector"
+            class="tab-panel"
+            role="tabpanel"
+            aria-labelledby="nav-tab-connector"
+          ></section>
+        </main>
+
+        <aside id="observability-panel" class="obs-drawer" aria-label="全链路实时观测面板"></aside>
+      </div>
+    </div>
+
+    <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+
+    <script type="module" src="/js/app.js"></script>
+  </body>
+</html>

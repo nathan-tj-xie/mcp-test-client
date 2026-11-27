@@ -1,4 +1,5 @@
 import { z, ZodError } from 'zod';
+import type { ConnectorMcpService } from '../../connector/mcpService.js';
 import type { ConnectorOAuthService } from '../../connector/oauthService.js';
 import { HttpError, readJsonBody, sendHtml, sendJson } from '../httpUtils.js';
 import type { Router } from '../router.js';
@@ -11,6 +12,11 @@ const tokenOperationBodySchema = z.object({
   token: z.string().optional(),
   tokenTypeHint: z.enum(['access_token', 'refresh_token']).optional(),
   clearLocal: z.boolean().optional(),
+});
+
+const mcpCallToolBodySchema = z.object({
+  name: z.string().trim().min(1, 'MCP 工具名称不能为空'),
+  arguments: z.record(z.string(), z.unknown()).optional().default({}),
 });
 
 function rethrowValidation(error: unknown): never {
@@ -28,6 +34,7 @@ function rethrowValidation(error: unknown): never {
 export function registerConnectorRoutes(
   router: Router,
   connectorOAuth: ConnectorOAuthService,
+  connectorMcp: ConnectorMcpService,
 ): void {
   router.get('/api/connector/status', ({ res, url }) => {
     const profileId = url.searchParams.get('profileId') || undefined;
@@ -100,6 +107,25 @@ export function registerConnectorRoutes(
   router.post('/api/connector/token/ensure', async ({ res, url }) => {
     const profileId = url.searchParams.get('profileId') || undefined;
     const result = await connectorOAuth.ensureValidAccessToken(profileId);
+    sendJson(res, 200, result);
+  });
+
+  router.post('/api/connector/mcp/tools/list', async ({ res, url }) => {
+    const profileId = url.searchParams.get('profileId') || undefined;
+    const result = await connectorMcp.listTools(profileId);
+    sendJson(res, 200, result);
+  });
+
+  router.post('/api/connector/mcp/tools/call', async ({ req, res, url }) => {
+    const profileId = url.searchParams.get('profileId') || undefined;
+    const raw = await readJsonBody(req);
+    let parsed: z.output<typeof mcpCallToolBodySchema>;
+    try {
+      parsed = mcpCallToolBodySchema.parse(raw);
+    } catch (error) {
+      rethrowValidation(error);
+    }
+    const result = await connectorMcp.callTool(parsed, profileId);
     sendJson(res, 200, result);
   });
 

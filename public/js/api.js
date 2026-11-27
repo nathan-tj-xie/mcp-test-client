@@ -116,4 +116,17 @@ export const api = {
       method: 'DELETE',
     });
   },
+  connectorListTools(profileId) {
+    const qs = profileId ? `?profileId=${encodeURIComponent(profileId)}` : '';
+    return requestJson(`/api/connector/mcp/tools/list${qs}`, {
+      method: 'POST',
+    });
+  },
+  connectorCallTool(payload, profileId) {
+    const qs = profileId ? `?profileId=${encodeURIComponent(profileId)}` : '';
+    return requestJson(`/api/connector/mcp/tools/call${qs}`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
 };

@@ -1,0 +1,110 @@
+import { z, ZodError } from 'zod';
+import type { ConnectorOAuthService } from '../../connector/oauthService.js';
+import { HttpError, readJsonBody, sendHtml, sendJson } from '../httpUtils.js';
+import type { Router } from '../router.js';
+
+const updateSettingsBodySchema = z.object({
+  autoRefresh: z.boolean(),
+});
+
+const tokenOperationBodySchema = z.object({
+  token: z.string().optional(),
+  tokenTypeHint: z.enum(['access_token', 'refresh_token']).optional(),
+  clearLocal: z.boolean().optional(),
+});
+
+function rethrowValidation(error: unknown): never {
+  if (error instanceof ZodError) {
+    const first = error.issues[0];
+    throw new HttpError(
+      400,
+      first ? `${first.path.join('.') || 'body'}: ${first.message}` : 'Invalid request payload',
+      'VALIDATION_ERROR',
+    );
+  }
+  throw error;
+}
+
+export function registerConnectorRoutes(
+  router: Router,
+  connectorOAuth: ConnectorOAuthService,
+): void {
+  router.get('/api/connector/status', ({ res, url }) => {
+    const profileId = url.searchParams.get('profileId') || undefined;
+    sendJson(res, 200, connectorOAuth.getStatus(profileId));
+  });
+
+  router.put('/api/connector/settings', async ({ req, res, url }) => {
+    const profileId = url.searchParams.get('profileId') || undefined;
+    const raw = await readJsonBody(req);
+    let parsed: { autoRefresh: boolean };
+    try {
+      parsed = updateSettingsBodySchema.parse(raw);
+    } catch (error) {
+      rethrowValidation(error);
+    }
+    const status = await connectorOAuth.updateSettings(parsed, profileId);
+    sendJson(res, 200, status);
+  });
+
+  router.post('/api/connector/discover', async ({ res, url }) => {
+    const profileId = url.searchParams.get('profileId') || undefined;
+    const result = await connectorOAuth.discover(profileId);
+    sendJson(res, 200, result);
+  });
+
+  router.post('/api/connector/oauth/start', async ({ res, url }) => {
+    const profileId = url.searchParams.get('profileId') || undefined;
+    const result = await connectorOAuth.startAuthorization(profileId);
+    sendJson(res, 200, result);
+  });
+
+  router.post('/api/connector/oauth/refresh', async ({ res, url }) => {
+    const profileId = url.searchParams.get('profileId') || undefined;
+    const result = await connectorOAuth.refreshTokens(profileId);
+    sendJson(res, 200, result);
+  });
+
+  router.post('/api/connector/oauth/introspect', async ({ req, res, url }) => {
+    const profileId = url.searchParams.get('profileId') || undefined;
+    const raw = await readJsonBody(req);
+    let parsed: z.output<typeof tokenOperationBodySchema>;
+    try {
+      parsed = tokenOperationBodySchema.parse(raw);
+    } catch (error) {
+      rethrowValidation(error);
+    }
+    const result = await connectorOAuth.introspectToken(parsed, profileId);
+    sendJson(res, 200, result);
+  });
+
+  router.post('/api/connector/oauth/revoke', async ({ req, res, url }) => {
+    const profileId = url.searchParams.get('profileId') || undefined;
+    const raw = await readJsonBody(req);
+    let parsed: z.output<typeof tokenOperationBodySchema>;
+    try {
+      parsed = tokenOperationBodySchema.parse(raw);
+    } catch (error) {
+      rethrowValidation(error);
+    }
+    const result = await connectorOAuth.revokeToken(parsed, profileId);
+    sendJson(res, 200, result);
+  });
+
+  router.post('/api/connector/tokens/clear', async ({ res, url }) => {
+    const profileId = url.searchParams.get('profileId') || undefined;
+    const status = await connectorOAuth.clearTokens(profileId);
+    sendJson(res, 200, status);
+  });
+
+  router.post('/api/connector/token/ensure', async ({ res, url }) => {
+    const profileId = url.searchParams.get('profileId') || undefined;
+    const result = await connectorOAuth.ensureValidAccessToken(profileId);
+    sendJson(res, 200, result);
+  });
+
+  router.get('/oauth/callback', async ({ res, url }) => {
+    const result = await connectorOAuth.handleCallback(url);
+    sendHtml(res, result.statusCode, result.html);
+  });
+}

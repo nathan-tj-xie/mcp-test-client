@@ -3,6 +3,7 @@ import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ConfigStore } from '../config/store.js';
+import { ConnectorOAuthService } from '../connector/oauthService.js';
 import {
   DEFAULT_MAX_OBSERVABILITY_EVENTS,
   ObservabilityBus,
@@ -11,9 +12,10 @@ import {
   RealQingtuiSocketAdapter,
   type QingtuiSocketAdapter,
 } from '../socket/adapter.js';
-import { HttpError, sendJson, serveStaticFile } from './httpUtils.js';
+import { HttpError, sendHtml, sendJson, serveStaticFile } from './httpUtils.js';
 import { Router } from './router.js';
 import { registerConfigRoutes } from './routes/config.js';
+import { registerConnectorRoutes } from './routes/connector.js';
 import { registerHealthRoutes } from './routes/health.js';
 import { registerObservabilityRoutes } from './routes/observability.js';
 
@@ -55,6 +57,7 @@ export interface AppInstance {
   readonly configStore: ConfigStore;
   readonly observability: ObservabilityBus;
   readonly socketAdapter: QingtuiSocketAdapter;
+  readonly connectorOAuth: ConnectorOAuthService;
   readonly now: () => number;
   start(): Promise<AppAddress>;
   close(): Promise<void>;
@@ -74,6 +77,11 @@ export function createApp(options: CreateAppOptions = {}): AppInstance {
     now,
   });
   const socketAdapter = options.socketAdapter ?? new RealQingtuiSocketAdapter();
+  const connectorOAuth = new ConnectorOAuthService({
+    configStore,
+    observability,
+    now,
+  });
   const router = new Router();
 
   let server: Server | null = null;
@@ -89,6 +97,7 @@ export function createApp(options: CreateAppOptions = {}): AppInstance {
 
   registerHealthRoutes(router, now);
   registerConfigRoutes(router, configStore, observability);
+  registerConnectorRoutes(router, connectorOAuth);
   registerObservabilityRoutes(router, observability, now, registerCloseHook);
 
   const requestHandler: http.RequestListener = async (req, res) => {
@@ -98,6 +107,15 @@ export function createApp(options: CreateAppOptions = {}): AppInstance {
 
       const handled = await router.dispatch(req, res, url);
       if (handled) {
+        return;
+      }
+
+      if (
+        (req.method ?? 'GET').toUpperCase() === 'GET' &&
+        connectorOAuth.isCustomCallbackPath(url.pathname)
+      ) {
+        const result = await connectorOAuth.handleCallback(url);
+        sendHtml(res, result.statusCode, result.html);
         return;
       }
 
@@ -143,6 +161,7 @@ export function createApp(options: CreateAppOptions = {}): AppInstance {
     configStore,
     observability,
     socketAdapter,
+    connectorOAuth,
     now,
     getAddress() {
       return address;

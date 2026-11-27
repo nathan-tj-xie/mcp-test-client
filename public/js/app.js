@@ -54,8 +54,12 @@ const ctx = {
   getState: () => state,
   getActiveProfile,
   reloadConfig,
+  switchTab,
   toast,
   setSseStatus,
+  onObservabilityEvent(event) {
+    agentTab.handleLiveEvent?.(event);
+  },
 };
 
 const configTab = createConfigTab(document.querySelector('#tab-config'), ctx);

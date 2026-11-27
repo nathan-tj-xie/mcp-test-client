@@ -52,10 +52,15 @@ function rethrowValidation(error: unknown): never {
   throw error;
 }
 
+export interface ConfigRouteHooks {
+  onActiveProfileChanged?: (profile: ProfileConfig) => void;
+}
+
 export function registerConfigRoutes(
   router: Router,
   configStore: ConfigStore,
   observability: ObservabilityBus,
+  hooks?: ConfigRouteHooks,
 ): void {
   router.get('/api/presets', ({ res }) => {
     sendJson(res, 200, {
@@ -115,6 +120,7 @@ export function registerConfigRoutes(
     if (!profile) {
       throw new HttpError(404, `Profile not found: ${params.id}`, 'PROFILE_NOT_FOUND');
     }
+    hooks?.onActiveProfileChanged?.(profile);
     observability.record({
       type: 'system',
       summary: `已切换当前激活配置方案为「${profile.name}」`,

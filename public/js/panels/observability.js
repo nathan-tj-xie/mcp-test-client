@@ -219,6 +219,7 @@ export function createObservabilityPanel(container, ctx) {
       }
       renderList();
       window.dispatchEvent(new CustomEvent('observability:event', { detail: event }));
+      ctx.onObservabilityEvent?.(event);
     });
 
     eventSource.addEventListener('cleared', () => {

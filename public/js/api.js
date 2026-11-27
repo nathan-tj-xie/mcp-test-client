@@ -76,4 +76,39 @@ export const api = {
   openEventStream() {
     return new EventSource('/api/events');
   },
+  getAgentStatus() {
+    return requestJson('/api/agent/status');
+  },
+  connectAgent(profileId) {
+    return requestJson('/api/agent/connect', {
+      method: 'POST',
+      body: JSON.stringify(profileId ? { profileId } : {}),
+    });
+  },
+  disconnectAgent() {
+    return requestJson('/api/agent/disconnect', {
+      method: 'POST',
+    });
+  },
+  updateAgentSettings(payload) {
+    return requestJson('/api/agent/settings', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+  refreshAgentWhitelist() {
+    return requestJson('/api/agent/whitelist/refresh', {
+      method: 'POST',
+    });
+  },
+  clearAgentSessions() {
+    return requestJson('/api/agent/sessions', {
+      method: 'DELETE',
+    });
+  },
+  clearAgentSession(sessionKey) {
+    return requestJson(`/api/agent/sessions/${encodeURIComponent(sessionKey)}`, {
+      method: 'DELETE',
+    });
+  },
 };

@@ -2,6 +2,7 @@ import http, { type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { AgentService } from '../agent/service.js';
 import { ConfigStore } from '../config/store.js';
 import { ConnectorOAuthService } from '../connector/oauthService.js';
 import {
@@ -14,6 +15,7 @@ import {
 } from '../socket/adapter.js';
 import { HttpError, sendHtml, sendJson, serveStaticFile } from './httpUtils.js';
 import { Router } from './router.js';
+import { registerAgentRoutes } from './routes/agent.js';
 import { registerConfigRoutes } from './routes/config.js';
 import { registerConnectorRoutes } from './routes/connector.js';
 import { registerHealthRoutes } from './routes/health.js';
@@ -58,6 +60,7 @@ export interface AppInstance {
   readonly observability: ObservabilityBus;
   readonly socketAdapter: QingtuiSocketAdapter;
   readonly connectorOAuth: ConnectorOAuthService;
+  readonly agentService: AgentService;
   readonly now: () => number;
   start(): Promise<AppAddress>;
   close(): Promise<void>;
@@ -82,6 +85,12 @@ export function createApp(options: CreateAppOptions = {}): AppInstance {
     observability,
     now,
   });
+  const agentService = new AgentService({
+    configStore,
+    observability,
+    socketAdapter,
+    now,
+  });
   const router = new Router();
 
   let server: Server | null = null;
@@ -96,7 +105,12 @@ export function createApp(options: CreateAppOptions = {}): AppInstance {
   };
 
   registerHealthRoutes(router, now);
-  registerConfigRoutes(router, configStore, observability);
+  registerConfigRoutes(router, configStore, observability, {
+    onActiveProfileChanged: (profile) => {
+      agentService.handleActiveProfileChanged(profile);
+    },
+  });
+  registerAgentRoutes(router, agentService);
   registerConnectorRoutes(router, connectorOAuth);
   registerObservabilityRoutes(router, observability, now, registerCloseHook);
 
@@ -162,6 +176,7 @@ export function createApp(options: CreateAppOptions = {}): AppInstance {
     observability,
     socketAdapter,
     connectorOAuth,
+    agentService,
     now,
     getAddress() {
       return address;
@@ -207,6 +222,7 @@ export function createApp(options: CreateAppOptions = {}): AppInstance {
         hook();
       }
       activeCloseHooks.clear();
+      agentService.dispose();
       socketAdapter.destroy();
 
       if (!server) return;

@@ -105,6 +105,16 @@
   background-color: var(--status-warn);
 }
 
+.status-pill.is-error {
+  background-color: var(--status-danger-soft);
+  border-color: #f3b8b8;
+  color: var(--status-danger);
+}
+
+.status-pill.is-error .status-dot {
+  background-color: var(--status-danger);
+}
+
 /* 配置标签页：双栏检查器布局 */
 .config-layout {
   display: grid;
@@ -383,6 +393,225 @@ details.optional-overrides[open] summary {
   margin-bottom: 12px;
 }
 
+/* 测试智能体控制台 */
+.agent-console {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-width: 1040px;
+}
+
+.agent-panel {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+
+.agent-panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.agent-head-main {
+  min-width: 0;
+  flex: 1;
+}
+
+.agent-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.agent-title-row h2,
+.agent-panel-head h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.agent-panel-head h3 {
+  font-size: 14px;
+}
+
+.agent-subtitle {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  color: var(--ink-muted);
+  max-width: 72ch;
+}
+
+.agent-subtitle code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background-color: var(--bg-subtle);
+  color: var(--ink-primary);
+}
+
+.agent-head-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.agent-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 18px;
+  font-size: 12.5px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.agent-banner.is-warn {
+  background-color: var(--status-warn-soft);
+  color: var(--status-warn);
+}
+
+.agent-banner.is-error {
+  background-color: var(--status-danger-soft);
+  color: var(--status-danger);
+}
+
+.agent-spec-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1px;
+  background-color: var(--border-hairline);
+}
+
+.agent-spec-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 11px 16px;
+  background-color: var(--bg-surface);
+  min-width: 0;
+}
+
+.agent-spec-label {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+
+.agent-spec-value {
+  font-size: 12.5px;
+  color: var(--ink-primary);
+  word-break: break-all;
+}
+
+.agent-spec-value.is-mono,
+.agent-banner .is-mono,
+.agent-session-table .is-mono {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.agent-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--ink-primary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.agent-switch input[type='checkbox'] {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--accent-signal);
+  cursor: pointer;
+}
+
+.agent-whitelist-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 16px;
+  padding: 11px 18px;
+  background-color: #f9fbfd;
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+}
+
+.agent-meta-piece strong {
+  color: var(--ink-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.badge-warn {
+  background-color: var(--status-warn-soft);
+  color: var(--status-warn);
+}
+
+.badge-direct {
+  background-color: var(--tag-inbound-bg);
+  color: var(--tag-inbound-ink);
+}
+
+.badge-group {
+  background-color: var(--tag-mcp-bg);
+  color: var(--tag-mcp-ink);
+}
+
+.agent-empty-state {
+  padding: 24px 18px;
+  font-size: 12.5px;
+  color: var(--ink-muted);
+}
+
+.agent-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.agent-session-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+.agent-session-table th,
+.agent-session-table td {
+  padding: 9px 14px;
+  text-align: left;
+  border-bottom: 1px solid var(--border-hairline);
+  vertical-align: middle;
+}
+
+.agent-session-table th {
+  font-weight: 500;
+  color: var(--ink-secondary);
+  background-color: #f9fbfd;
+  white-space: nowrap;
+}
+
+.agent-session-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.agent-preview-cell {
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-secondary);
+}
+
 /* 占位工作台（测试智能体 / 连接器测试台） */
 .workbench-placeholder {
   background-color: var(--bg-surface);
@@ -659,6 +888,10 @@ details.optional-overrides[open] summary {
   }
 
   .field-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .agent-spec-grid {
     grid-template-columns: 1fr;
   }
 }

@@ -148,6 +148,11 @@ export class RealQingtuiSocketAdapter implements QingtuiSocketAdapter {
       const detail = errWithCode.code
         ? `${error.message} (code: ${String(errWithCode.code)})`
         : error.message;
+      // SDK 在已连接状态下发送失败也会触发 error，此时保持 connected 状态仅记录最近错误
+      if (client.getStatus() === 'connected') {
+        this.updateState({ lastError: detail });
+        return;
+      }
       this.updateState({
         status: this.desiredConnected ? 'reconnecting' : 'error',
         lastError: detail,

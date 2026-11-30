@@ -403,6 +403,51 @@ export function createAgentTab(container, ctx) {
           </div>
         </section>
 
+        <section class="agent-panel" aria-label="单聊流式回复策略">
+          <div class="agent-panel-head">
+            <div class="agent-head-main">
+              <div class="agent-title-row">
+                <h3>单聊流式回复</h3>
+                <span class="badge ${settings.streamingEnabled ? 'badge-active' : ''}">
+                  ${settings.streamingEnabled ? '已开启' : '已关闭（默认）'}
+                </span>
+              </div>
+              <p class="agent-subtitle">
+                开启后，单聊且入站事件同时具备提问 <code>msgId</code> 与 <code>senderAccountId</code>（<code>event.account_id</code>）时启用流式出站；关闭时与所有群聊场景继续使用普通文本或群引用回复。
+              </p>
+            </div>
+            <div class="agent-head-actions">
+              <label class="agent-switch">
+                <input
+                  type="checkbox"
+                  id="agent-streaming-toggle"
+                  ${settings.streamingEnabled ? 'checked' : ''}
+                  ${busyAction ? 'disabled' : ''}
+                />
+                <span>${settings.streamingEnabled ? '已开启单聊流式回复' : '启用单聊流式回复'}</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="agent-whitelist-bar">
+            ${
+              settings.streamingEnabled
+                ? `
+                  <span class="badge badge-active">流式已就绪</span>
+                  <span class="agent-meta-piece">占位协议：<code>streamPlaceholder</code>（<code>chatType="5"</code>）</span>
+                  <span class="agent-meta-piece">增量节流：<strong>700ms</strong> 串行合并（<code>status=1</code>）</span>
+                  <span class="agent-meta-piece">空闲保活：<strong>15s</strong> 空分片</span>
+                  <span class="agent-meta-piece">收尾 / 异常：<code>status=2</code> / <code>status=5</code>（首片前失败自动回退文本）</span>
+                `
+                : `
+                  <span class="agent-meta-piece">
+                    当前使用标准出站模式：单聊发送普通文本消息，群聊携带提问 <code>msgId</code> 自动发送引用消息（<code>type="ref"</code>）。
+                  </span>
+                `
+            }
+          </div>
+        </section>
+
         <section
           class="agent-panel ${pendingAuthRequests.length > 0 ? 'is-pending-auth-active' : ''}"
           aria-label="挂起中的授权请求"
@@ -736,6 +781,23 @@ export function createAgentTab(container, ctx) {
         ctx.toast('已清除应用身份令牌本地缓存');
       } catch (err) {
         ctx.toast(`清除缓存失败：${err.message}`, true);
+      } finally {
+        busyAction = '';
+        render();
+      }
+    });
+
+    container.querySelector('#agent-streaming-toggle')?.addEventListener('change', async (e) => {
+      const enabled = Boolean(e.target.checked);
+      busyAction = 'streaming-settings';
+      render();
+      try {
+        status = await api.updateAgentSettings({ streamingEnabled: enabled });
+        await ctx.reloadConfig();
+        ctx.toast(enabled ? '已开启单聊流式回复' : '已关闭单聊流式回复');
+      } catch (err) {
+        ctx.toast(`更新单聊流式回复开关失败：${err.message}`, true);
+        await loadStatus(true);
       } finally {
         busyAction = '';
         render();

@@ -39,6 +39,12 @@ export type ToolExecutionOutcome =
       meta?: Record<string, unknown>;
     }
   | {
+      kind: 'suspend';
+      suspendCode: string;
+      suspendReason: string;
+      meta?: Record<string, unknown>;
+    }
+  | {
       kind: 'abort';
       abortCode: string;
       abortReason: string;
@@ -75,7 +81,7 @@ export interface RunToolCallingLoopOptions {
 }
 
 export interface ToolCallingLoopResult {
-  status: 'completed' | 'aborted' | 'max_rounds_exceeded';
+  status: 'completed' | 'aborted' | 'suspended' | 'max_rounds_exceeded';
   replyText: string;
   messages: ChatMessage[];
   roundsUsed: number;
@@ -161,6 +167,10 @@ export async function runToolCallingLoop(
       };
     }
 
+    let suspendedInRound = false;
+    let suspendCode: string | undefined;
+    let suspendReason: string | undefined;
+
     for (const toolCall of completion.toolCalls) {
       const parsedResult = parseToolArguments(toolCall.function.arguments);
       let outcome: ToolExecutionOutcome;
@@ -208,6 +218,25 @@ export async function runToolCallingLoop(
         };
       }
 
+      if (outcome.kind === 'suspend') {
+        toolTraces.push({
+          round,
+          toolCallId: toolCall.id,
+          toolName: toolCall.function.name,
+          arguments: parsedResult.ok ? parsedResult.value : {},
+          rawArguments: toolCall.function.arguments,
+          isError: true,
+          outputPreview: truncatePreview(outcome.suspendReason),
+          meta: outcome.meta,
+        });
+        if (!suspendedInRound) {
+          suspendedInRound = true;
+          suspendCode = outcome.suspendCode;
+          suspendReason = outcome.suspendReason;
+        }
+        continue;
+      }
+
       toolTraces.push({
         round,
         toolCallId: toolCall.id,
@@ -225,6 +254,19 @@ export async function runToolCallingLoop(
         name: toolCall.function.name,
         content: outcome.content,
       });
+    }
+
+    if (suspendedInRound) {
+      return {
+        status: 'suspended',
+        replyText: '',
+        messages: workingMessages,
+        roundsUsed: round,
+        toolTraces,
+        lastCompletion,
+        abortCode: suspendCode,
+        abortReason: suspendReason,
+      };
     }
   }
 

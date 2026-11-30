@@ -116,4 +116,14 @@ export const api = {
       method: 'DELETE',
     });
   },
+  clearAgentPendingAuthRequests() {
+    return requestJson('/api/agent/pending-auth', {
+      method: 'DELETE',
+    });
+  },
+  clearAgentPendingAuthRequest(eventId) {
+    return requestJson(`/api/agent/pending-auth/${encodeURIComponent(eventId)}`, {
+      method: 'DELETE',
+    });
+  },
 };

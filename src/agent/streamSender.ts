@@ -38,7 +38,7 @@ export interface SingleChatStreamEligibility {
  */
 export function checkSingleChatStreamEligibility(
   streamingEnabled: boolean,
-  event: ParsedChatInboundEvent,
+  event: Pick<ParsedChatInboundEvent, 'chatType' | 'msgId' | 'accountId'>,
 ): SingleChatStreamEligibility {
   if (!streamingEnabled) {
     return { eligible: false, reason: 'streaming_disabled' };

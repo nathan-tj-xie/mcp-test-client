@@ -105,4 +105,27 @@ export function registerAgentRoutes(router: Router, agentService: AgentService):
       sessions: agentService.listSessions(),
     });
   });
+
+  router.get('/api/agent/pending-auth', ({ res }) => {
+    sendJson(res, 200, {
+      pendingAuthRequests: agentService.listPendingAuthRequests(),
+    });
+  });
+
+  router.delete('/api/agent/pending-auth', ({ res }) => {
+    const clearedCount = agentService.clearAllPendingAuthRequests();
+    sendJson(res, 200, {
+      clearedCount,
+      pendingAuthRequests: agentService.listPendingAuthRequests(),
+    });
+  });
+
+  router.delete('/api/agent/pending-auth/:eventId', ({ res, params }) => {
+    const existed = agentService.clearPendingAuthRequest(params.eventId);
+    sendJson(res, 200, {
+      cleared: existed,
+      originalEventId: params.eventId,
+      pendingAuthRequests: agentService.listPendingAuthRequests(),
+    });
+  });
 }

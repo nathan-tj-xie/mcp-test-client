@@ -17,8 +17,22 @@ import type {
   Unsubscribe,
 } from '../socket/adapter.js';
 import { SlidingEventDeduper } from './dedup.js';
-import { parseInboundMessage, type ParsedChatInboundEvent } from './inbound.js';
+import {
+  parseInboundMessage,
+  type ParsedChatInboundEvent,
+  type ParsedMcpAuthResultEvent,
+} from './inbound.js';
 import { sendTextReply, type ReplyTarget } from './outbound.js';
+import {
+  assembleResumedMessages,
+  buildDeniedToolResultContent,
+  extractAuthRequestId,
+  matchPendingTools,
+  PendingAuthManager,
+  resolveUserAuthMessage,
+  type PendingAuthSummary,
+  type PendingAuthToolItem,
+} from './pendingAuth.js';
 import { AgentSessionManager, type AgentSessionSummary } from './sessions.js';
 import {
   checkSingleChatStreamEligibility,
@@ -53,6 +67,7 @@ export interface AgentStatusSnapshot {
   settings: AgentSettings;
   whitelist: WhitelistSnapshot;
   sessions: AgentSessionSummary[];
+  pendingAuthRequests: PendingAuthSummary[];
   lastInboundUserToken: InboundUserTokenSnapshot | null;
   appTokenCache: AppTokenCacheSnapshot;
 }
@@ -106,6 +121,7 @@ export class AgentService {
   private readonly appTokenManager: AppTokenManager;
   private readonly deduper: SlidingEventDeduper;
   private readonly sessions: AgentSessionManager;
+  private readonly pendingAuth: PendingAuthManager;
   private readonly whitelist: VisibilityWhitelistManager;
   private readonly now: () => number;
   private readonly timers: TimerScheduler;
@@ -134,6 +150,7 @@ export class AgentService {
       });
     this.deduper = new SlidingEventDeduper({ now: this.now });
     this.sessions = new AgentSessionManager({ now: this.now });
+    this.pendingAuth = new PendingAuthManager({ now: this.now });
     this.whitelist = new VisibilityWhitelistManager({
       observability: this.observability,
       now: this.now,
@@ -205,6 +222,7 @@ export class AgentService {
       settings: { ...profile.agentSettings },
       whitelist: this.whitelist.getSnapshot(profile.agentSettings.whitelistEnabled),
       sessions: this.sessions.listSummaries(),
+      pendingAuthRequests: this.pendingAuth.listSummaries(),
       lastInboundUserToken: this.lastInboundUserToken
         ? {
             eventId: this.lastInboundUserToken.eventId,
@@ -296,6 +314,33 @@ export class AgentService {
       type: 'system',
       summary: `已清空全部测试智能体会话记忆（共 ${count} 个会话）`,
       payload: { clearedCount: count },
+    });
+    return count;
+  }
+
+  listPendingAuthRequests(): PendingAuthSummary[] {
+    return this.pendingAuth.listSummaries();
+  }
+
+  clearPendingAuthRequest(originalEventId: string): boolean {
+    const existed = this.pendingAuth.delete(originalEventId);
+    this.observability.record({
+      type: 'system',
+      summary: existed
+        ? `已手动清理挂起的授权请求（原 event_id=${originalEventId}）`
+        : `请求清理挂起的授权请求（不存在或已过期：${originalEventId}）`,
+      correlationId: originalEventId,
+      payload: { originalEventId, existed, manualClear: true },
+    });
+    return existed;
+  }
+
+  clearAllPendingAuthRequests(): number {
+    const count = this.pendingAuth.clearAll();
+    this.observability.record({
+      type: 'system',
+      summary: `已手动清理全部挂起的授权请求（共 ${count} 条）`,
+      payload: { clearedCount: count, manualClear: true },
     });
     return count;
   }
@@ -399,6 +444,7 @@ export class AgentService {
   dispose(): void {
     this.connectedProfileId = null;
     this.connectedAt = null;
+    this.pendingAuth.clearAll();
     this.whitelist.reset();
     for (const sender of this.activeStreamSenders) {
       sender.dispose();
@@ -445,20 +491,7 @@ export class AgentService {
     }
 
     if (parsed.kind === 'mcp_auth_result') {
-      this.observability.record({
-        type: 'inbound',
-        summary: `收到 IM 补授权结果事件（status=${parsed.status}, 原 event_id=${parsed.originalEventId ?? 'unknown'}）`,
-        correlationId: outerEventId,
-        payload: {
-          parsed: {
-            originalEventId: parsed.originalEventId,
-            requestId: parsed.requestId,
-            status: parsed.status,
-            hasUserToken: Boolean(parsed.userToken),
-          },
-          raw,
-        },
-      });
+      await this.handleMcpAuthResult(parsed);
       return;
     }
 
@@ -671,18 +704,80 @@ export class AgentService {
       }
     }
 
+    const originalEventId = event.outerEventId ?? event.msgId ?? `evt-${this.now()}`;
+
+    await this.runAndDeliverToolLoop({
+      profile,
+      sessionKey: event.sessionKey,
+      chatType: event.chatType,
+      senderId: event.senderId,
+      channelId: event.channelId,
+      target,
+      originalEventId,
+      userMessage,
+      userText: event.text,
+      initialMessages: messages,
+      historyMessageCount: history.length,
+      mcpEndpoint,
+      mcpAuth,
+      openAiTools,
+      roundsAlreadyUsed: 0,
+      resumedFromPendingAuth: false,
+    });
+  }
+
+  private async runAndDeliverToolLoop(params: {
+    profile: ProfileConfig;
+    sessionKey: string;
+    chatType: 'direct' | 'group';
+    senderId: string;
+    channelId: string | null;
+    target: ReplyTarget;
+    originalEventId: string;
+    userMessage: ChatMessage;
+    userText: string;
+    initialMessages: ChatMessage[];
+    historyMessageCount: number;
+    mcpEndpoint: string;
+    mcpAuth: ResolvedMcpInvocationAuth | null;
+    openAiTools: OpenAiToolDefinition[];
+    roundsAlreadyUsed: number;
+    resumedFromPendingAuth: boolean;
+  }): Promise<void> {
+    const {
+      profile,
+      sessionKey,
+      chatType,
+      senderId,
+      channelId,
+      target,
+      originalEventId,
+      userMessage,
+      userText,
+      initialMessages,
+      historyMessageCount,
+      mcpEndpoint,
+      mcpAuth,
+      openAiTools,
+      roundsAlreadyUsed,
+      resumedFromPendingAuth,
+    } = params;
+
+    const maxRounds = Math.max(1, DEFAULT_MAX_TOOL_ROUNDS - roundsAlreadyUsed);
+    const suspendedTools: PendingAuthToolItem[] = [];
+
     const streamEligibility = checkSingleChatStreamEligibility(
       profile.agentSettings.streamingEnabled,
-      event,
+      target,
     );
     const streamSender =
-      streamEligibility.eligible && event.msgId && event.accountId
+      streamEligibility.eligible && target.msgId && target.accountId
         ? new QingtuiStreamSender({
             socketAdapter: this.socketAdapter,
             observability: this.observability,
-            questionMsgId: event.msgId,
-            senderAccountId: event.accountId,
-            toUser: event.openId ?? undefined,
+            questionMsgId: target.msgId,
+            senderAccountId: target.accountId,
+            toUser: target.openId ?? undefined,
             correlationId: target.correlationId,
             timers: this.timers,
           })
@@ -702,9 +797,9 @@ export class AgentService {
       const loopResult = await runToolCallingLoop({
         llmClient: this.llmClient,
         llmConfig: profile.llm,
-        initialMessages: messages,
+        initialMessages,
         tools: openAiTools,
-        maxRounds: DEFAULT_MAX_TOOL_ROUNDS,
+        maxRounds,
         customCompletion: streamSender
           ? (request) =>
               this.llmClient.createChatCompletionStream(request, {
@@ -714,37 +809,41 @@ export class AgentService {
               })
           : undefined,
         onLlmRequest: ({ round, messages: reqMessages, tools }) => {
+          const totalRound = roundsAlreadyUsed + round;
           this.observability.record({
             type: 'llm',
-            summary: `请求大模型 ${profile.llm.model}（第 ${round} 轮，会话 ${event.sessionKey}，消息数 ${reqMessages.length}${tools.length > 0 ? `，工具数 ${tools.length}` : ''}${streamSender ? '，流式' : ''}）`,
+            summary: `请求大模型 ${profile.llm.model}（第 ${totalRound} 轮${resumedFromPendingAuth ? '·补授权续答' : ''}，会话 ${sessionKey}，消息数 ${reqMessages.length}${tools.length > 0 ? `，工具数 ${tools.length}` : ''}${streamSender ? '，流式' : ''}）`,
             correlationId: target.correlationId,
             payload: {
               phase: 'request',
-              round,
+              round: totalRound,
               stream: Boolean(streamSender),
-              sessionKey: event.sessionKey,
+              resumedFromPendingAuth,
+              sessionKey,
               baseUrl: profile.llm.baseUrl,
               model: profile.llm.model,
               messageCount: reqMessages.length,
-              historyMessageCount: history.length,
+              historyMessageCount,
               toolCount: tools.length,
               toolNames: tools.map((t) => t.function.name),
-              userTextPreview: truncatePreview(event.text),
+              userTextPreview: truncatePreview(userText),
             },
           });
         },
         onLlmResponse: ({ round, completion }) => {
+          const totalRound = roundsAlreadyUsed + round;
           this.observability.record({
             type: 'llm',
             summary:
               completion.toolCalls.length > 0
-                ? `大模型第 ${round} 轮发起 ${completion.toolCalls.length} 个工具调用（${completion.toolCalls.map((c) => c.function.name).join(', ')}）`
-                : `大模型第 ${round} 轮响应成功（${completion.model}，耗时 ${completion.durationMs}ms）`,
+                ? `大模型第 ${totalRound} 轮发起 ${completion.toolCalls.length} 个工具调用（${completion.toolCalls.map((c) => c.function.name).join(', ')}）`
+                : `大模型第 ${totalRound} 轮响应成功（${completion.model}，耗时 ${completion.durationMs}ms）`,
             correlationId: target.correlationId,
             payload: {
               phase: 'response',
-              round,
-              sessionKey: event.sessionKey,
+              round: totalRound,
+              resumedFromPendingAuth,
+              sessionKey,
               id: completion.id,
               model: completion.model,
               finishReason: completion.finishReason,
@@ -759,21 +858,21 @@ export class AgentService {
             },
           });
         },
-        onMaxRoundsExceeded: ({ maxRounds, toolTraces }) => {
+        onMaxRoundsExceeded: ({ maxRounds: limit, toolTraces }) => {
           this.observability.record({
             type: 'llm',
-            summary: `工具调用循环达到最大上限（${maxRounds} 轮），已中止继续调用`,
+            summary: `工具调用循环达到最大上限（${roundsAlreadyUsed + limit} 轮），已中止继续调用`,
             correlationId: target.correlationId,
             payload: {
               phase: 'max_rounds_exceeded',
-              sessionKey: event.sessionKey,
-              maxRounds,
+              sessionKey,
+              maxRounds: roundsAlreadyUsed + limit,
               maxRoundsExceeded: true,
               toolCallCount: toolTraces.length,
             },
           });
         },
-        executeTool: async ({ toolName, parsedArgs }) => {
+        executeTool: async ({ toolCall, toolName, parsedArgs, rawArguments }) => {
           if (!mcpAuth || !mcpEndpoint) {
             return {
               kind: 'result',
@@ -787,8 +886,8 @@ export class AgentService {
 
           // 严格规则：仅在群聊且使用应用身份令牌时透传 _meta["qingtui/channel_id"]
           const meta =
-            event.chatType === 'group' && event.channelId && mcpAuth.identity === 'app'
-              ? { 'qingtui/channel_id': event.channelId }
+            chatType === 'group' && channelId && mcpAuth.identity === 'app'
+              ? { 'qingtui/channel_id': channelId }
               : undefined;
 
           const callResult = await this.mcpClient.callTool({
@@ -811,6 +910,7 @@ export class AgentService {
             correlationId: target.correlationId,
             payload: {
               operation: 'tools/call',
+              resumedFromPendingAuth,
               endpoint: mcpEndpoint,
               identityMode: mcpAuth.identityMode,
               tokenSource: mcpAuth.tokenSource,
@@ -839,6 +939,30 @@ export class AgentService {
             };
           }
 
+          // IM 补授权挂起：识别 USER_NOT_AUTHORIZED，立即将 auth_message 发回原会话并挂起本工具调用
+          if (callResult.isError && callResult.errorDetail?.error_code === 'USER_NOT_AUTHORIZED') {
+            const authMessage = resolveUserAuthMessage(callResult.errorDetail);
+            await sendTextReply(this.socketAdapter, this.observability, target, authMessage);
+
+            suspendedTools.push({
+              toolCallId: toolCall.id,
+              toolName,
+              arguments: parsedArgs,
+              rawArguments,
+              requestId: extractAuthRequestId(callResult.errorDetail),
+              authUrl: callResult.errorDetail.auth_url,
+              authMessage,
+              missingPermissions: [...callResult.errorDetail.missing_permissions],
+            });
+
+            return {
+              kind: 'suspend',
+              suspendCode: 'USER_NOT_AUTHORIZED',
+              suspendReason: authMessage,
+              meta,
+            };
+          }
+
           return {
             kind: 'result',
             isError: callResult.isError,
@@ -848,15 +972,59 @@ export class AgentService {
         },
       });
 
+      if (loopResult.status === 'suspended' && suspendedTools.length > 0) {
+        const saved = this.pendingAuth.save({
+          originalEventId,
+          sessionKey,
+          chatType,
+          senderId,
+          channelId,
+          target,
+          profileId: profile.id,
+          mcpEndpoint,
+          identityMode: mcpAuth?.identityMode ?? profile.agentSettings.identityMode,
+          userMessage,
+          userText,
+          tools: openAiTools,
+          messagesSnapshot: loopResult.messages,
+          roundsUsed: roundsAlreadyUsed + loopResult.roundsUsed,
+          pendingTools: suspendedTools,
+        });
+
+        this.observability.record({
+          type: 'system',
+          summary: `已挂起授权请求（原 event_id=${originalEventId}，待授权工具：${suspendedTools.map((t) => t.toolName).join(', ')}，有效期 2 小时）`,
+          correlationId: target.correlationId,
+          payload: {
+            pendingAuthSuspended: true,
+            originalEventId,
+            sessionKey,
+            chatType,
+            channelId,
+            msgId: target.msgId,
+            toolNames: suspendedTools.map((t) => t.toolName),
+            pendingTools: suspendedTools.map((t) => ({
+              toolCallId: t.toolCallId,
+              toolName: t.toolName,
+              requestId: t.requestId,
+              authUrl: t.authUrl,
+              missingPermissions: t.missingPermissions,
+            })),
+            expiresAt: new Date(saved.expiresAtMs).toISOString(),
+          },
+        });
+        return;
+      }
+
       const replyText = loopResult.replyText;
 
       if (loopResult.status === 'completed') {
         this.sessions.appendMessages(
-          event.sessionKey,
+          sessionKey,
           {
-            chatType: event.chatType,
-            senderId: event.senderId,
-            channelId: event.channelId,
+            chatType,
+            senderId,
+            channelId,
           },
           [
             userMessage,
@@ -865,7 +1033,7 @@ export class AgentService {
               content: replyText,
             },
           ],
-          event.text,
+          userText,
         );
       }
 
@@ -891,7 +1059,8 @@ export class AgentService {
         correlationId: target.correlationId,
         payload: {
           phase: 'error',
-          sessionKey: event.sessionKey,
+          resumedFromPendingAuth,
+          sessionKey,
           baseUrl: profile.llm.baseUrl,
           model: profile.llm.model,
           error: message,
@@ -921,6 +1090,371 @@ export class AgentService {
         streamSender.dispose();
         this.activeStreamSenders.delete(streamSender);
       }
+    }
+  }
+
+  private async handleMcpAuthResult(parsed: ParsedMcpAuthResultEvent): Promise<void> {
+    const decodedReissuedToken = parsed.userToken ? decodeJwt(parsed.userToken, this.now) : null;
+
+    this.observability.record({
+      type: 'inbound',
+      summary: `收到 IM 补授权结果事件（status=${parsed.status}, 原 event_id=${parsed.originalEventId ?? 'unknown'}）`,
+      correlationId: parsed.outerEventId ?? parsed.originalEventId ?? undefined,
+      payload: {
+        parsed: {
+          outerEventId: parsed.outerEventId,
+          originalEventId: parsed.originalEventId,
+          requestId: parsed.requestId,
+          status: parsed.status,
+          accountId: parsed.accountId,
+          domainId: parsed.domainId,
+          grantedPermissions: parsed.grantedPermissions,
+          grantedToolCodes: parsed.grantedToolCodes,
+          hasUserToken: Boolean(parsed.userToken),
+          decodedUserToken: decodedReissuedToken,
+        },
+        raw: parsed.raw,
+      },
+    });
+
+    if (parsed.userToken && decodedReissuedToken) {
+      const claims = decodedReissuedToken.claims;
+      this.observability.record({
+        type: 'token',
+        summary: decodedReissuedToken.valid
+          ? `收到补授权重签用户身份令牌（sub=${claims?.sub ?? '—'}, identity=${claims?.identity ?? '—'}, 剩余 ${decodedReissuedToken.remainingSeconds ?? '—'}s）`
+          : `收到补授权重签用户身份令牌（JWT 解码失败：${decodedReissuedToken.error ?? 'unknown'}）`,
+        correlationId: parsed.originalEventId ?? parsed.outerEventId ?? undefined,
+        payload: {
+          source: 'mcp_auth_result_user_token',
+          originalEventId: parsed.originalEventId,
+          requestId: parsed.requestId,
+          tokenPreview: maskTokenPreview(parsed.userToken),
+          decoded: decodedReissuedToken,
+        },
+      });
+    }
+
+    if (!parsed.originalEventId) {
+      this.observability.record({
+        type: 'system',
+        summary: 'IM 补授权结果事件缺少内层原提问 event_id，已忽略',
+        correlationId: parsed.outerEventId ?? undefined,
+        payload: {
+          pendingAuthIgnored: true,
+          reason: 'missing_original_event_id',
+          status: parsed.status,
+          requestId: parsed.requestId,
+        },
+      });
+      return;
+    }
+
+    const initialLookup = this.pendingAuth.lookup(parsed.originalEventId);
+    if (initialLookup.status === 'expired') {
+      this.observability.record({
+        type: 'system',
+        summary: `挂起的授权请求已超过 2 小时有效期（原 event_id=${parsed.originalEventId}），已清理并忽略本次回调`,
+        correlationId: parsed.originalEventId,
+        payload: {
+          pendingAuthIgnored: true,
+          reason: 'pending_expired',
+          originalEventId: parsed.originalEventId,
+          requestId: parsed.requestId,
+          status: parsed.status,
+          createdAt: initialLookup.createdAt,
+          expiredAt: initialLookup.expiredAt,
+        },
+      });
+      return;
+    }
+
+    if (initialLookup.status === 'not_found') {
+      this.observability.record({
+        type: 'system',
+        summary: `未找到对应的挂起授权请求（原 event_id=${parsed.originalEventId}），可能已处理或已清理，已忽略`,
+        correlationId: parsed.originalEventId,
+        payload: {
+          pendingAuthIgnored: true,
+          reason: 'pending_not_found',
+          originalEventId: parsed.originalEventId,
+          requestId: parsed.requestId,
+          status: parsed.status,
+        },
+      });
+      return;
+    }
+
+    const sessionKey = initialLookup.entry.sessionKey;
+    await this.sessions.enqueue(sessionKey, async () => {
+      await this.processMcpAuthResultInSession(parsed);
+    });
+  }
+
+  private async processMcpAuthResultInSession(parsed: ParsedMcpAuthResultEvent): Promise<void> {
+    if (!parsed.originalEventId) return;
+
+    const lookup = this.pendingAuth.lookup(parsed.originalEventId);
+    if (lookup.status === 'expired') {
+      this.observability.record({
+        type: 'system',
+        summary: `挂起的授权请求排队期间已超过 2 小时有效期（原 event_id=${parsed.originalEventId}），已忽略`,
+        correlationId: parsed.originalEventId,
+        payload: {
+          pendingAuthIgnored: true,
+          reason: 'pending_expired',
+          originalEventId: parsed.originalEventId,
+          requestId: parsed.requestId,
+          status: parsed.status,
+        },
+      });
+      return;
+    }
+    if (lookup.status === 'not_found') {
+      this.observability.record({
+        type: 'system',
+        summary: `挂起的授权请求已不存在（原 event_id=${parsed.originalEventId}），已忽略`,
+        correlationId: parsed.originalEventId,
+        payload: {
+          pendingAuthIgnored: true,
+          reason: 'pending_not_found',
+          originalEventId: parsed.originalEventId,
+          requestId: parsed.requestId,
+          status: parsed.status,
+        },
+      });
+      return;
+    }
+
+    const entry = lookup.entry;
+
+    if (parsed.userToken) {
+      this.lastInboundUserToken = {
+        eventId: parsed.outerEventId ?? parsed.originalEventId,
+        sessionKey: entry.sessionKey,
+        senderId: entry.senderId,
+        chatType: entry.chatType,
+        receivedAt: new Date(this.now()).toISOString(),
+        rawToken: parsed.userToken,
+      };
+    }
+
+    const { matched, fallbackUsed } = matchPendingTools(entry, parsed);
+    if (matched.length === 0) {
+      this.observability.record({
+        type: 'system',
+        summary: `补授权回调（status=${parsed.status}）未匹配到待授权工具（原 event_id=${entry.originalEventId}），已忽略`,
+        correlationId: entry.originalEventId,
+        payload: {
+          pendingAuthIgnored: true,
+          reason: 'no_matching_pending_tool',
+          originalEventId: entry.originalEventId,
+          requestId: parsed.requestId,
+          status: parsed.status,
+          grantedToolCodes: parsed.grantedToolCodes,
+          pendingToolNames: entry.pendingTools.map((t) => t.toolName),
+        },
+      });
+      return;
+    }
+
+    if (parsed.status === 'APPROVED') {
+      if (!parsed.userToken) {
+        this.observability.record({
+          type: 'token',
+          summary: `告警：IM 补授权结果已通过（APPROVED）但事件省略了重签 user_token，无法自动续答（原 event_id=${entry.originalEventId}）`,
+          correlationId: entry.originalEventId,
+          payload: {
+            warning: true,
+            reason: 'missing_reissued_user_token',
+            originalEventId: entry.originalEventId,
+            requestId: parsed.requestId,
+            toolNames: matched.map((t) => t.toolName),
+          },
+        });
+
+        const matchedIds = new Set(matched.map((t) => t.toolCallId));
+        entry.pendingTools = entry.pendingTools.filter((t) => !matchedIds.has(t.toolCallId));
+        if (entry.pendingTools.length === 0) {
+          this.pendingAuth.delete(entry.originalEventId);
+        }
+
+        await sendTextReply(
+          this.socketAdapter,
+          this.observability,
+          entry.target,
+          '您已完成授权，但授权结果事件未携带重签的用户身份令牌（user_token），当前无法自动续答，请重新发送您的问题。',
+        );
+        return;
+      }
+
+      const reissuedToken = parsed.userToken;
+      const profile = this.configStore.getProfile(entry.profileId) ?? this.getEffectiveProfile();
+      const mcpAuth: ResolvedMcpInvocationAuth = {
+        token: reissuedToken,
+        identity: 'user',
+        tokenSource: 'im_user_token',
+        identityMode: entry.identityMode,
+      };
+
+      for (const item of matched) {
+        // 用户身份重试 MCP 工具：严格不附加群聊 _meta["qingtui/channel_id"]
+        const callResult = await this.mcpClient.callTool({
+          endpoint: entry.mcpEndpoint,
+          token: reissuedToken,
+          name: item.toolName,
+          arguments: item.arguments,
+        });
+
+        const errorCode = callResult.isUnauthorized
+          ? 'HTTP_401'
+          : callResult.errorDetail?.error_code ?? null;
+
+        this.observability.record({
+          type: 'mcp',
+          summary: callResult.ok
+            ? `补授权重试 MCP 工具成功：${item.toolName}（HTTP ${callResult.httpStatus ?? 200}，${callResult.durationMs}ms）`
+            : `补授权重试 MCP 工具失败：${item.toolName}（HTTP ${callResult.httpStatus ?? 'N/A'}${errorCode ? `，${errorCode}` : ''}）`,
+          correlationId: entry.originalEventId,
+          payload: {
+            operation: 'tools/call',
+            resumedFromPendingAuth: true,
+            fallbackUsed,
+            originalEventId: entry.originalEventId,
+            requestId: parsed.requestId,
+            endpoint: entry.mcpEndpoint,
+            identityMode: mcpAuth.identityMode,
+            tokenSource: mcpAuth.tokenSource,
+            identity: mcpAuth.identity,
+            toolName: item.toolName,
+            arguments: item.arguments,
+            _meta: null,
+            httpStatus: callResult.httpStatus,
+            wwwAuthenticate: callResult.wwwAuthenticate,
+            isError: callResult.isError,
+            errorCode,
+            errorDetail: callResult.errorDetail,
+            durationMs: callResult.durationMs,
+            raw: callResult.raw,
+          },
+        });
+
+        if (callResult.isUnauthorized) {
+          this.pendingAuth.delete(entry.originalEventId);
+          const replyText = this.handleMcpUnauthorized(profile, mcpAuth);
+          await sendTextReply(this.socketAdapter, this.observability, entry.target, replyText);
+          return;
+        }
+
+        if (callResult.isError && callResult.errorDetail?.error_code === 'USER_NOT_AUTHORIZED') {
+          const authMessage = resolveUserAuthMessage(callResult.errorDetail);
+          item.authUrl = callResult.errorDetail.auth_url;
+          item.authMessage = authMessage;
+          item.requestId = extractAuthRequestId(callResult.errorDetail);
+          item.missingPermissions = [...callResult.errorDetail.missing_permissions];
+          this.pendingAuth.refreshExpiry(entry.originalEventId);
+          await sendTextReply(this.socketAdapter, this.observability, entry.target, authMessage);
+          continue;
+        }
+
+        entry.resolvedToolMessages.push({
+          role: 'tool',
+          tool_call_id: item.toolCallId,
+          name: item.toolName,
+          content: callResult.contentText || JSON.stringify(callResult.raw),
+        });
+        entry.pendingTools = entry.pendingTools.filter((t) => t.toolCallId !== item.toolCallId);
+      }
+
+      if (entry.pendingTools.length > 0) {
+        this.observability.record({
+          type: 'system',
+          summary: `已完成部分补授权工具重试（原 event_id=${entry.originalEventId}），仍有 ${entry.pendingTools.length} 个待授权工具（${entry.pendingTools.map((t) => t.toolName).join(', ')}）等待用户确认`,
+          correlationId: entry.originalEventId,
+          payload: {
+            pendingAuthPartialResume: true,
+            originalEventId: entry.originalEventId,
+            remainingToolNames: entry.pendingTools.map((t) => t.toolName),
+          },
+        });
+        return;
+      }
+
+      const resumedMessages = assembleResumedMessages(entry);
+      this.pendingAuth.delete(entry.originalEventId);
+
+      await this.runAndDeliverToolLoop({
+        profile,
+        sessionKey: entry.sessionKey,
+        chatType: entry.chatType,
+        senderId: entry.senderId,
+        channelId: entry.channelId,
+        target: entry.target,
+        originalEventId: entry.originalEventId,
+        userMessage: entry.userMessage,
+        userText: entry.userText,
+        initialMessages: resumedMessages,
+        historyMessageCount: 0,
+        mcpEndpoint: entry.mcpEndpoint,
+        mcpAuth,
+        openAiTools: entry.tools,
+        roundsAlreadyUsed: entry.roundsUsed,
+        resumedFromPendingAuth: true,
+      });
+      return;
+    }
+
+    if (parsed.status === 'DENIED') {
+      for (const item of matched) {
+        entry.resolvedToolMessages.push({
+          role: 'tool',
+          tool_call_id: item.toolCallId,
+          name: item.toolName,
+          content: buildDeniedToolResultContent(item.toolName, parsed.requestId),
+        });
+        entry.pendingTools = entry.pendingTools.filter((t) => t.toolCallId !== item.toolCallId);
+      }
+
+      this.observability.record({
+        type: 'system',
+        summary: `用户已拒绝授权请求（DENIED，原 event_id=${entry.originalEventId}，工具：${matched.map((t) => t.toolName).join(', ')}）`,
+        correlationId: entry.originalEventId,
+        payload: {
+          pendingAuthDenied: true,
+          originalEventId: entry.originalEventId,
+          requestId: parsed.requestId,
+          deniedToolNames: matched.map((t) => t.toolName),
+          remainingToolNames: entry.pendingTools.map((t) => t.toolName),
+        },
+      });
+
+      if (entry.pendingTools.length > 0) {
+        return;
+      }
+
+      const resumedMessages = assembleResumedMessages(entry);
+      this.pendingAuth.delete(entry.originalEventId);
+      const profile = this.configStore.getProfile(entry.profileId) ?? this.getEffectiveProfile();
+
+      // 拒绝分支：将拒绝结果回传模型生成礼貌说明；不传递工具定义以避免模型再次触发未授权工具
+      await this.runAndDeliverToolLoop({
+        profile,
+        sessionKey: entry.sessionKey,
+        chatType: entry.chatType,
+        senderId: entry.senderId,
+        channelId: entry.channelId,
+        target: entry.target,
+        originalEventId: entry.originalEventId,
+        userMessage: entry.userMessage,
+        userText: entry.userText,
+        initialMessages: resumedMessages,
+        historyMessageCount: 0,
+        mcpEndpoint: entry.mcpEndpoint,
+        mcpAuth: null,
+        openAiTools: [],
+        roundsAlreadyUsed: entry.roundsUsed,
+        resumedFromPendingAuth: true,
+      });
     }
   }
 

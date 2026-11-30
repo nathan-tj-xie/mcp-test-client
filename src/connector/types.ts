@@ -1,5 +1,6 @@
 import type { DecodedJwtResult } from '../auth/jwt.js';
 import type { ConnectorTokenState, TokenAuthMethod } from '../config/types.js';
+import type { McpToolDefinition, QingtuiMcpErrorDetail } from '../mcp/types.js';
 
 export type EndpointSource = 'override' | 'discovered' | 'unset';
 
@@ -125,6 +126,52 @@ export type TokenTypeHint = 'access_token' | 'refresh_token';
 export interface TokenOperationResult {
   tokenTypeHint: TokenTypeHint;
   exchange: OAuthHttpExchangeRecord;
+}
+
+export interface ConnectorMcpListToolsResult {
+  ok: boolean;
+  endpoint: string;
+  tokenSource: 'connector_user_token';
+  tokenSourceLabel: '连接器用户身份令牌';
+  tokenRefreshed: boolean;
+  tools: McpToolDefinition[];
+  httpStatus: number | null;
+  wwwAuthenticate: string | null;
+  isUnauthorized: boolean;
+  errorCode: string | null;
+  errorMessage: string | null;
+  hint: string | null;
+  durationMs: number;
+  raw: unknown;
+}
+
+export interface ConnectorMcpAuthRequiredInfo {
+  authUrl: string;
+  authMessage: string;
+  missingPermissions: string[];
+  firstAuth: boolean | null;
+}
+
+export interface ConnectorMcpCallToolResult {
+  ok: boolean;
+  endpoint: string;
+  tokenSource: 'connector_user_token';
+  tokenSourceLabel: '连接器用户身份令牌';
+  tokenRefreshed: boolean;
+  toolName: string;
+  arguments: Record<string, unknown>;
+  isError: boolean;
+  isUnauthorized: boolean;
+  httpStatus: number | null;
+  wwwAuthenticate: string | null;
+  contentText: string;
+  errorCode: string | null;
+  errorDetail: QingtuiMcpErrorDetail | null;
+  errorMessage: string | null;
+  hint: string | null;
+  authRequired: ConnectorMcpAuthRequiredInfo | null;
+  durationMs: number;
+  raw: unknown;
 }
 
 

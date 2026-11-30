@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AgentService } from '../agent/service.js';
 import { ConfigStore } from '../config/store.js';
+import { ConnectorMcpService } from '../connector/mcpService.js';
 import { ConnectorOAuthService } from '../connector/oauthService.js';
 import { QingtuiMcpClient } from '../mcp/client.js';
 import {
@@ -62,6 +63,7 @@ export interface AppInstance {
   readonly socketAdapter: QingtuiSocketAdapter;
   readonly mcpClient: QingtuiMcpClient;
   readonly connectorOAuth: ConnectorOAuthService;
+  readonly connectorMcp: ConnectorMcpService;
   readonly agentService: AgentService;
   readonly now: () => number;
   start(): Promise<AppAddress>;
@@ -87,6 +89,11 @@ export function createApp(options: CreateAppOptions = {}): AppInstance {
     configStore,
     observability,
     now,
+  });
+  const connectorMcp = new ConnectorMcpService({
+    connectorOAuth,
+    mcpClient,
+    observability,
   });
   const agentService = new AgentService({
     configStore,
@@ -115,7 +122,7 @@ export function createApp(options: CreateAppOptions = {}): AppInstance {
     },
   });
   registerAgentRoutes(router, agentService);
-  registerConnectorRoutes(router, connectorOAuth);
+  registerConnectorRoutes(router, connectorOAuth, connectorMcp);
   registerObservabilityRoutes(router, observability, now, registerCloseHook);
 
   const requestHandler: http.RequestListener = async (req, res) => {
@@ -181,6 +188,7 @@ export function createApp(options: CreateAppOptions = {}): AppInstance {
     socketAdapter,
     mcpClient,
     connectorOAuth,
+    connectorMcp,
     agentService,
     now,
     getAddress() {

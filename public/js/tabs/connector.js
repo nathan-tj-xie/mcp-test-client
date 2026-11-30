@@ -2,10 +2,13 @@ import { api, requestJson } from '../api.js';
 
 /**
  * 「连接器测试台」工作区模块
- * 负责模拟来源客户端发起连接器 OAuth 2.1 + PKCE 授权、展示 JWT 解码与过期倒计时、
- * 管理自动/手动令牌刷新轮换、Introspect、Revoke 与清空本地授权态。
+ * 子视图划分：
+ * - oauth：来源客户端参数、OAuth 2.1 + S256 PKCE 授权、JWT 解码与令牌生命周期调试
+ * - mcp-debug：原始 MCP 工具调试与外部补授权重试
+ * （预留后续扩展「网页对话」子视图）
  */
 export function createConnectorTab(container, ctx) {
+  let activeSubTab = 'oauth'; // 'oauth' | 'mcp-debug'
   let status = null;
   let lastStartResult = null;
   let lastExchange = null;
@@ -16,6 +19,16 @@ export function createConnectorTab(container, ctx) {
   let revealRefreshToken = false;
   let autoRefreshTriggeredForToken = null;
   let loadedProfileId = null;
+
+  // 原始 MCP 工具调试状态
+  let mcpTools = [];
+  let selectedToolName = null;
+  let toolFilter = '';
+  let lastListResult = null;
+  let lastCallResult = null;
+  let lastCallRequest = null; // { name, arguments } 用于「授权完成后重试本次调用」原参数重放
+  let argsValidationError = null;
+  const toolArgsDraftByName = new Map();
 
   async function fetchStatus(silent = false) {
     const profile = ctx.getActiveProfile();
@@ -30,12 +43,26 @@ export function createConnectorTab(container, ctx) {
       );
       status = data;
       loadedProfileId = profile.id;
+      if (isEditingMcpInput()) {
+        updateCountdownInPlace();
+        return;
+      }
       renderView();
     } catch (err) {
       if (!silent) {
         ctx.toast(`获取连接器状态失败：${err.message}`, true);
       }
     }
+  }
+
+  function isEditingMcpInput() {
+    if (activeSubTab !== 'mcp-debug') return false;
+    const activeEl = document.activeElement;
+    return Boolean(
+      activeEl &&
+        container.contains(activeEl) &&
+        (activeEl.id === 'connector-mcp-args' || activeEl.id === 'connector-mcp-filter'),
+    );
   }
 
   function computeRemainingSeconds() {
@@ -145,6 +172,25 @@ export function createConnectorTab(container, ctx) {
     }
   });
 
+  function resetMcpDebugState() {
+    mcpTools = [];
+    selectedToolName = null;
+    toolFilter = '';
+    lastListResult = null;
+    lastCallResult = null;
+    lastCallRequest = null;
+    argsValidationError = null;
+    toolArgsDraftByName.clear();
+  }
+
+  function ensureToolDraft(tool) {
+    if (!tool) return '{}';
+    if (!toolArgsDraftByName.has(tool.name)) {
+      toolArgsDraftByName.set(tool.name, JSON.stringify(buildArgsTemplate(tool.inputSchema), null, 2));
+    }
+    return toolArgsDraftByName.get(tool.name);
+  }
+
   function render() {
     const profile = ctx.getActiveProfile();
     if (!profile) {
@@ -156,6 +202,7 @@ export function createConnectorTab(container, ctx) {
       lastExchange = null;
       lastExchangeLabel = '';
       autoRefreshTriggeredForToken = null;
+      resetMcpDebugState();
     }
     renderView();
     void fetchStatus(true);
@@ -193,12 +240,11 @@ export function createConnectorTab(container, ctx) {
       },
     };
 
-    const hasManualOverride = Boolean(
-      profile.endpoints.authorizationEndpoint ||
-        profile.endpoints.tokenEndpoint ||
-        profile.endpoints.revocationEndpoint ||
-        profile.endpoints.introspectionEndpoint,
-    );
+    const effectiveMcpEndpoint =
+      profile.sourceClient.resource?.trim() ||
+      profile.endpoints.mcpEndpoint?.trim() ||
+      tokenState?.resource?.trim() ||
+      '';
 
     const heroStateClass = !tokenState
       ? ''
@@ -248,11 +294,11 @@ export function createConnectorTab(container, ctx) {
                 }
               </div>
               <p class="connector-hero-meta">
-                当前激活方案「${escapeHtml(profile.name)}」 · 模拟来源客户端通过连接器完成 OAuth 2.1 + S256 PKCE 授权与用户身份令牌生命周期调试
+                当前激活方案「${escapeHtml(profile.name)}」 · 模拟来源客户端通过连接器完成 OAuth 2.1 授权、用户身份令牌管理与原始 MCP 工具调试
               </p>
             </div>
             <div class="connector-hero-actions">
-              <label class="toggle-control" title="开启后在距 exp 不足 60 秒自动携 resource 刷新并轮换 refresh_token；关闭后允许自然过期以测试 MCP 401">
+              <label class="toggle-control" title="开启后在距 exp 不足 60 秒或调用 MCP 前自动携 resource 刷新并轮换 refresh_token；关闭后允许自然过期以测试 MCP 401">
                 <input
                   type="checkbox"
                   id="connector-auto-refresh-toggle"
@@ -273,268 +319,199 @@ export function createConnectorTab(container, ctx) {
           </div>
         </section>
 
-        <section class="connector-panel">
-          <div class="connector-panel-head">
-            <div>
-              <h3>来源客户端参数与 OAuth 元数据发现</h3>
-              <p>修改后立即同步至当前激活配置方案；自动发现优先读取 &lt;issuer&gt;/.well-known/oauth-authorization-server</p>
-            </div>
-            <div class="editor-actions">
-              <button
-                type="button"
-                class="btn btn-sm"
-                data-connector-action="discover"
-                ${busyAction ? 'disabled' : ''}
-              >
-                ${busyAction === 'discover' ? '发现中...' : '发现元数据（.well-known）'}
-              </button>
-            </div>
-          </div>
+        <nav class="connector-subtabs" role="tablist" aria-label="连接器测试台功能区">
+          <button
+            type="button"
+            role="tab"
+            class="connector-subtab ${activeSubTab === 'oauth' ? 'is-active' : ''}"
+            aria-selected="${activeSubTab === 'oauth' ? 'true' : 'false'}"
+            data-connector-subtab="oauth"
+          >
+            OAuth 与令牌管理
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="connector-subtab ${activeSubTab === 'mcp-debug' ? 'is-active' : ''}"
+            aria-selected="${activeSubTab === 'mcp-debug' ? 'true' : 'false'}"
+            data-connector-subtab="mcp-debug"
+          >
+            原始 MCP 工具调试
+            ${mcpTools.length > 0 ? `<span class="connector-subtab-count">${mcpTools.length}</span>` : ''}
+          </button>
+        </nav>
 
-          <div class="connector-panel-body">
-            <form id="connector-config-form">
-              <div class="field-grid">
-                <div class="field">
-                  <label for="cn-oauthIssuer">OAuth Issuer</label>
-                  <input
-                    id="cn-oauthIssuer"
-                    name="oauthIssuer"
-                    class="is-mono"
-                    type="url"
-                    value="${escapeAttr(profile.endpoints.oauthIssuer)}"
-                    placeholder="https://qaqtopen.qingtui.com/oauth-login"
-                  />
-                </div>
-                <div class="field">
-                  <label for="cn-resource">目标 MCP resource（RFC 8707）</label>
-                  <input
-                    id="cn-resource"
-                    name="resource"
-                    class="is-mono"
-                    type="url"
-                    value="${escapeAttr(profile.sourceClient.resource || profile.endpoints.mcpEndpoint)}"
-                    placeholder="https://qaqtai.qingtui.com/mcp"
-                  />
-                </div>
-                <div class="field">
-                  <label for="cn-clientId">来源客户端 client_id</label>
-                  <input
-                    id="cn-clientId"
-                    name="clientId"
-                    class="is-mono"
-                    type="text"
-                    value="${escapeAttr(profile.sourceClient.clientId)}"
-                    placeholder="输入预置来源客户端 client_id"
-                  />
-                </div>
-                <div class="field">
-                  <label for="cn-clientSecret">来源客户端 client_secret</label>
-                  <div class="secret-input-wrap">
-                    <input
-                      id="cn-clientSecret"
-                      name="clientSecret"
-                      class="is-mono"
-                      type="${revealSecret ? 'text' : 'password'}"
-                      value="${escapeAttr(profile.sourceClient.clientSecret)}"
-                      placeholder="输入预置来源客户端 client_secret"
-                      autocomplete="off"
-                    />
-                    <button type="button" class="btn btn-sm" data-connector-action="toggle-secret">
-                      ${revealSecret ? '隐藏' : '显示'}
-                    </button>
-                  </div>
-                </div>
-                <div class="field">
-                  <label for="cn-scope">请求 scope</label>
-                  <input
-                    id="cn-scope"
-                    name="scope"
-                    class="is-mono"
-                    type="text"
-                    value="${escapeAttr(profile.sourceClient.scope || 'mcp')}"
-                    placeholder="mcp"
-                  />
-                </div>
-                <div class="field">
-                  <label for="cn-tokenAuthMethod">客户端认证方式</label>
-                  <select id="cn-tokenAuthMethod" name="tokenAuthMethod">
-                    <option value="client_secret_basic" ${profile.sourceClient.tokenAuthMethod === 'client_secret_basic' ? 'selected' : ''}>client_secret_basic（Basic Header）</option>
-                    <option value="client_secret_post" ${profile.sourceClient.tokenAuthMethod === 'client_secret_post' ? 'selected' : ''}>client_secret_post（Form Body）</option>
-                  </select>
-                </div>
-                <div class="field field-full">
-                  <label for="cn-redirectUri">本地回调 redirect_uri</label>
-                  <input
-                    id="cn-redirectUri"
-                    name="redirectUri"
-                    class="is-mono"
-                    type="url"
-                    value="${escapeAttr(profile.sourceClient.redirectUri)}"
-                    placeholder="http://127.0.0.1:38080/oauth/callback"
-                  />
-                  <span class="field-hint">支持默认 /oauth/callback 或任意自定义本机回调路径，须与轻推 OAuth 服务中预置的来源客户端回调路径一致</span>
-                </div>
-              </div>
-
-              <details class="optional-overrides" ${hasManualOverride ? 'open' : ''}>
-                <summary>手动覆盖 OAuth 端点地址（可选，填写后优先于 .well-known 自动发现）</summary>
-                <div class="field-grid">
-                  <div class="field">
-                    <label for="cn-authorizationEndpoint">authorization_endpoint</label>
-                    <input id="cn-authorizationEndpoint" name="authorizationEndpoint" class="is-mono" type="url" value="${escapeAttr(profile.endpoints.authorizationEndpoint)}" placeholder="留空采用自动发现" />
-                  </div>
-                  <div class="field">
-                    <label for="cn-tokenEndpoint">token_endpoint</label>
-                    <input id="cn-tokenEndpoint" name="tokenEndpoint" class="is-mono" type="url" value="${escapeAttr(profile.endpoints.tokenEndpoint)}" placeholder="留空采用自动发现" />
-                  </div>
-                  <div class="field">
-                    <label for="cn-revocationEndpoint">revocation_endpoint</label>
-                    <input id="cn-revocationEndpoint" name="revocationEndpoint" class="is-mono" type="url" value="${escapeAttr(profile.endpoints.revocationEndpoint)}" placeholder="留空采用自动发现" />
-                  </div>
-                  <div class="field">
-                    <label for="cn-introspectionEndpoint">introspection_endpoint</label>
-                    <input id="cn-introspectionEndpoint" name="introspectionEndpoint" class="is-mono" type="url" value="${escapeAttr(profile.endpoints.introspectionEndpoint)}" placeholder="留空采用自动发现" />
-                  </div>
-                </div>
-              </details>
-
-              <div class="token-toolbar">
-                <button type="submit" class="btn" ${busyAction ? 'disabled' : ''}>保存来源客户端配置</button>
-                ${
-                  status?.discovery?.fetchedAt
-                    ? `<span class="field-hint">最近元数据发现时间：${escapeHtml(formatIso(status.discovery.fetchedAt))}</span>`
-                    : status?.discovery?.lastError
-                      ? `<span class="field-hint" style="color: var(--status-danger)">上次自动发现失败：${escapeHtml(status.discovery.lastError)}</span>`
-                      : '<span class="field-hint">尚未执行元数据发现，发起授权时将按需自动发现</span>'
-                }
-              </div>
-            </form>
-
-            <table class="endpoint-table" aria-label="已解析的 OAuth 端点">
-              <tbody>
-                ${renderEndpointRow('authorization_endpoint', endpoints.authorizationEndpoint)}
-                ${renderEndpointRow('token_endpoint', endpoints.tokenEndpoint)}
-                ${renderEndpointRow('revocation_endpoint', endpoints.revocationEndpoint)}
-                ${renderEndpointRow('introspection_endpoint', endpoints.introspectionEndpoint)}
-              </tbody>
-            </table>
-
-            ${
-              lastStartResult
-                ? `
-                  <div class="auth-link-box">
-                    <div class="auth-link-header">
-                      <span>已生成连接器入口链接（PKCE S256 · 事务有效至 ${escapeHtml(formatIso(lastStartResult.expiresAt))}）</span>
-                      <div class="editor-actions">
-                        <button type="button" class="btn btn-sm" data-connector-action="copy-auth-url">复制链接</button>
-                        <a class="btn btn-sm btn-primary" href="${escapeAttr(lastStartResult.authorizationUrl)}" target="_blank" rel="opener">打开授权页</a>
-                      </div>
-                    </div>
-                    <p class="auth-link-url">${escapeHtml(lastStartResult.authorizationUrl)}</p>
-                    <div class="field-hint">
-                      state: <code>${escapeHtml(lastStartResult.state)}</code> · code_challenge: <code>${escapeHtml(lastStartResult.codeChallenge)}</code>
-                    </div>
-                  </div>
-                `
-                : ''
-            }
-          </div>
-        </section>
-
-        <section class="connector-panel">
-          <div class="connector-panel-head">
-            <div>
-              <h3>用户身份令牌 JWT 解码与生命周期调试</h3>
-              <p>本地解析 JWT claims（不验签），支持手动轮换刷新、状态查询、撤销与清空本地授权态</p>
-            </div>
-            <div class="editor-actions">
-              <button
-                type="button"
-                class="btn btn-sm"
-                data-connector-action="refresh-status"
-                ${busyAction ? 'disabled' : ''}
-              >
-                刷新视图
-              </button>
-            </div>
-          </div>
-
-          <div class="connector-panel-body">
-            ${
-              tokenState
-                ? renderTokenDetails(tokenState, decoded, remaining, revealRefreshToken)
-                : `
-                  <div class="connector-empty">
-                    当前方案尚未持有连接器用户身份令牌。请先确认来源客户端配置，然后点击上方「发起连接器授权」完成扫码与授权。
-                  </div>
-                `
-            }
-
-            <div class="token-toolbar">
-              <button
-                type="button"
-                class="btn"
-                data-connector-action="refresh-token"
-                ${busyAction || !tokenState?.refreshToken ? 'disabled' : ''}
-              >
-                ${busyAction === 'refresh-token' ? '刷新中...' : '刷新令牌（Refresh）'}
-              </button>
-
-              <select id="connector-token-hint" aria-label="Introspect 与 Revoke 目标令牌类型">
-                <option value="access_token" ${selectedTokenTypeHint === 'access_token' ? 'selected' : ''}>目标：access_token（用户身份令牌）</option>
-                <option value="refresh_token" ${selectedTokenTypeHint === 'refresh_token' ? 'selected' : ''}>目标：refresh_token</option>
-              </select>
-
-              <button
-                type="button"
-                class="btn"
-                data-connector-action="introspect"
-                ${busyAction || !tokenState ? 'disabled' : ''}
-              >
-                ${busyAction === 'introspect' ? '查询中...' : '查询状态（Introspect）'}
-              </button>
-
-              <button
-                type="button"
-                class="btn btn-danger"
-                data-connector-action="revoke"
-                ${busyAction || !tokenState ? 'disabled' : ''}
-              >
-                ${busyAction === 'revoke' ? '撤销中...' : '撤销令牌（Revoke）'}
-              </button>
-
-              <button
-                type="button"
-                class="btn btn-danger"
-                data-connector-action="clear-tokens"
-                ${busyAction || !tokenState ? 'disabled' : ''}
-              >
-                清空本地授权态 / 重新授权
-              </button>
-            </div>
-
-            ${
-              lastExchange
-                ? `
-                  <div class="exchange-preview">
-                    <div class="exchange-preview-head">
-                      <span>最近 OAuth 调用：${escapeHtml(lastExchangeLabel)}（HTTP ${escapeHtml(String(lastExchange.response?.status ?? '-'))} · ${escapeHtml(String(lastExchange.durationMs ?? 0))}ms）</span>
-                      <button type="button" class="btn btn-sm btn-ghost" data-connector-action="copy-exchange">复制原始 JSON</button>
-                    </div>
-                    <pre>${escapeHtml(JSON.stringify(lastExchange, null, 2))}</pre>
-                  </div>
-                `
-                : ''
-            }
-          </div>
-        </section>
+        ${
+          activeSubTab === 'oauth'
+            ? renderOAuthSection({
+                profile,
+                status,
+                endpoints,
+                tokenState,
+                decoded,
+                remaining,
+                busyAction,
+                revealSecret,
+                revealRefreshToken,
+                selectedTokenTypeHint,
+                lastStartResult,
+                lastExchange,
+                lastExchangeLabel,
+              })
+            : renderMcpDebugSection({
+                tokenState,
+                effectiveMcpEndpoint,
+                busyAction,
+                mcpTools,
+                selectedToolName,
+                toolFilter,
+                lastListResult,
+                lastCallResult,
+                lastCallRequest,
+                argsValidationError,
+                ensureToolDraft,
+              })
+        }
       </div>
     `;
 
-    bindEvents(profile);
+    bindEvents(profile, tokenState);
   }
 
-  function bindEvents(profile) {
+  async function executeStartOAuth(profile) {
+    busyAction = 'start-oauth';
+    renderView();
+    try {
+      const res = await requestJson(
+        `/api/connector/oauth/start?profileId=${encodeURIComponent(profile.id)}`,
+        { method: 'POST' },
+      );
+      lastStartResult = res;
+      const opened = window.open(res.authorizationUrl, '_blank');
+      if (opened) {
+        ctx.toast('已在新窗口打开连接器入口链接，请完成扫码与授权');
+      } else {
+        activeSubTab = 'oauth';
+        ctx.toast('浏览器拦截了弹窗，请点击「打开授权页」按钮继续');
+      }
+      await fetchStatus(true);
+    } catch (err) {
+      ctx.toast(`发起连接器授权失败：${err.message}`, true);
+    } finally {
+      busyAction = null;
+      renderView();
+    }
+  }
+
+  async function executeRefreshToken(profile) {
+    busyAction = 'refresh-token';
+    renderView();
+    try {
+      const res = await requestJson(
+        `/api/connector/oauth/refresh?profileId=${encodeURIComponent(profile.id)}`,
+        { method: 'POST' },
+      );
+      lastExchange = res.exchange;
+      lastExchangeLabel = 'POST token_endpoint (refresh_token)';
+      autoRefreshTriggeredForToken = null;
+      await ctx.reloadConfig();
+      await fetchStatus(true);
+      ctx.toast('已刷新用户身份令牌并保存轮换后的 refresh_token');
+      return true;
+    } catch (err) {
+      ctx.toast(`刷新令牌失败：${err.message}`, true);
+      return false;
+    } finally {
+      busyAction = null;
+      renderView();
+    }
+  }
+
+  async function executeMcpListTools(profile) {
+    busyAction = 'mcp-list-tools';
+    renderView();
+    try {
+      const res = await api.connectorListTools(profile.id);
+      lastListResult = res;
+      if (res.tokenRefreshed) {
+        autoRefreshTriggeredForToken = null;
+        await ctx.reloadConfig();
+        await fetchStatus(true);
+      }
+      if (res.ok) {
+        mcpTools = Array.isArray(res.tools) ? res.tools : [];
+        if (mcpTools.length > 0 && !mcpTools.some((t) => t.name === selectedToolName)) {
+          selectedToolName = mcpTools[0].name;
+          argsValidationError = null;
+        }
+        ctx.toast(
+          res.tokenRefreshed
+            ? `已自动刷新令牌并拉取 ${mcpTools.length} 个 MCP 工具`
+            : `已拉取 ${mcpTools.length} 个 MCP 工具`,
+        );
+      } else if (res.isUnauthorized) {
+        ctx.toast('MCP 返回 HTTP 401：连接器用户身份令牌无效或已过期', true);
+      } else {
+        ctx.toast(`拉取工具列表失败：${res.errorMessage || `HTTP ${res.httpStatus ?? 'N/A'}`}`, true);
+      }
+    } catch (err) {
+      ctx.toast(`拉取工具列表失败：${err.message}`, true);
+    } finally {
+      busyAction = null;
+      renderView();
+    }
+  }
+
+  async function executeMcpCallTool(profile, toolName, toolArgs, options = {}) {
+    busyAction = options.isRetry ? 'mcp-retry-tool' : 'mcp-call-tool';
+    lastCallRequest = { name: toolName, arguments: toolArgs };
+    renderView();
+    try {
+      const res = await api.connectorCallTool(
+        { name: toolName, arguments: toolArgs },
+        profile.id,
+      );
+      lastCallResult = res;
+      if (res.tokenRefreshed) {
+        autoRefreshTriggeredForToken = null;
+        await ctx.reloadConfig();
+        await fetchStatus(true);
+      }
+      if (res.ok) {
+        ctx.toast(
+          options.isRetry
+            ? `重试调用 ${toolName} 成功（${res.durationMs}ms）`
+            : `工具 ${toolName} 调用成功（${res.durationMs}ms）`,
+        );
+      } else if (res.isUnauthorized) {
+        ctx.toast('MCP 返回 HTTP 401：连接器用户身份令牌无效或已过期', true);
+      } else if (res.errorCode === 'USER_NOT_AUTHORIZED') {
+        ctx.toast('该工具需要用户补授权，请打开下方授权链接完成后重试', true);
+      } else {
+        ctx.toast(
+          `工具 ${toolName} 返回错误${res.errorCode ? `（${res.errorCode}）` : ''}`,
+          true,
+        );
+      }
+    } catch (err) {
+      ctx.toast(`调用工具失败：${err.message}`, true);
+    } finally {
+      busyAction = null;
+      renderView();
+    }
+  }
+
+  function bindEvents(profile, tokenState) {
+    container.querySelectorAll('[data-connector-subtab]').forEach((tabBtn) => {
+      tabBtn.addEventListener('click', () => {
+        const nextTab = tabBtn.dataset.connectorSubtab;
+        if (nextTab && nextTab !== activeSubTab) {
+          activeSubTab = nextTab;
+          renderView();
+        }
+      });
+    });
+
     const autoRefreshToggle = container.querySelector('#connector-auto-refresh-toggle');
     autoRefreshToggle?.addEventListener('change', async () => {
       const checked = autoRefreshToggle.checked;
@@ -598,9 +575,66 @@ export function createConnectorTab(container, ctx) {
       }
     });
 
+    // 原始 MCP 调试面板输入与工具选择事件
+    const toolFilterInput = container.querySelector('#connector-mcp-filter');
+    toolFilterInput?.addEventListener('input', () => {
+      toolFilter = toolFilterInput.value;
+      const listEl = container.querySelector('#connector-mcp-tool-list');
+      if (listEl) {
+        listEl.innerHTML = renderToolListItems(mcpTools, selectedToolName, toolFilter);
+        bindToolItemClicks();
+      }
+    });
+
+    function bindToolItemClicks() {
+      container.querySelectorAll('[data-mcp-select-tool]').forEach((itemBtn) => {
+        itemBtn.addEventListener('click', () => {
+          const nextName = itemBtn.dataset.mcpSelectTool;
+          if (!nextName) return;
+          selectedToolName = nextName;
+          argsValidationError = null;
+          renderView();
+        });
+      });
+    }
+    bindToolItemClicks();
+
+    const argsTextarea = container.querySelector('#connector-mcp-args');
+    argsTextarea?.addEventListener('input', () => {
+      if (!selectedToolName) return;
+      const rawValue = argsTextarea.value;
+      toolArgsDraftByName.set(selectedToolName, rawValue);
+      const parsed = parseArgsJsonObject(rawValue);
+      argsValidationError = parsed.ok ? null : parsed.error;
+      argsTextarea.classList.toggle('is-invalid', !parsed.ok);
+      const errEl = container.querySelector('#connector-mcp-args-error');
+      if (errEl) {
+        errEl.textContent = argsValidationError || '';
+      }
+    });
+
+    argsTextarea?.addEventListener('keydown', (event) => {
+      if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && !busyAction && selectedToolName) {
+        event.preventDefault();
+        const parsed = parseArgsJsonObject(argsTextarea.value);
+        if (!parsed.ok) {
+          argsValidationError = parsed.error;
+          renderView();
+          return;
+        }
+        void executeMcpCallTool(profile, selectedToolName, parsed.value);
+      }
+    });
+
     container.querySelectorAll('[data-connector-action]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const action = btn.dataset.connectorAction;
+
+        if (action === 'switch-to-oauth') {
+          activeSubTab = 'oauth';
+          renderView();
+          return;
+        }
 
         if (action === 'toggle-secret') {
           revealSecret = !revealSecret;
@@ -666,50 +700,12 @@ export function createConnectorTab(container, ctx) {
         }
 
         if (action === 'start-oauth') {
-          busyAction = 'start-oauth';
-          renderView();
-          try {
-            const res = await requestJson(
-              `/api/connector/oauth/start?profileId=${encodeURIComponent(profile.id)}`,
-              { method: 'POST' },
-            );
-            lastStartResult = res;
-            const opened = window.open(res.authorizationUrl, '_blank');
-            if (opened) {
-              ctx.toast('已在新窗口打开连接器入口链接，请完成扫码与授权');
-            } else {
-              ctx.toast('浏览器拦截了弹窗，请点击下方「打开授权页」按钮继续');
-            }
-            await fetchStatus(true);
-          } catch (err) {
-            ctx.toast(`发起连接器授权失败：${err.message}`, true);
-          } finally {
-            busyAction = null;
-            renderView();
-          }
+          await executeStartOAuth(profile);
           return;
         }
 
         if (action === 'refresh-token') {
-          busyAction = 'refresh-token';
-          renderView();
-          try {
-            const res = await requestJson(
-              `/api/connector/oauth/refresh?profileId=${encodeURIComponent(profile.id)}`,
-              { method: 'POST' },
-            );
-            lastExchange = res.exchange;
-            lastExchangeLabel = 'POST token_endpoint (refresh_token)';
-            autoRefreshTriggeredForToken = null;
-            await ctx.reloadConfig();
-            await fetchStatus(true);
-            ctx.toast('已刷新用户身份令牌并保存轮换后的 refresh_token');
-          } catch (err) {
-            ctx.toast(`刷新令牌失败：${err.message}`, true);
-          } finally {
-            busyAction = null;
-            renderView();
-          }
+          await executeRefreshToken(profile);
           return;
         }
 
@@ -776,6 +772,7 @@ export function createConnectorTab(container, ctx) {
             );
             lastStartResult = null;
             autoRefreshTriggeredForToken = null;
+            resetMcpDebugState();
             await ctx.reloadConfig();
             ctx.toast('已清空本地授权态，可随时重新发起连接器授权');
           } catch (err) {
@@ -784,12 +781,921 @@ export function createConnectorTab(container, ctx) {
             busyAction = null;
             renderView();
           }
+          return;
+        }
+
+        // 原始 MCP 工具调试操作
+        if (action === 'mcp-list-tools') {
+          await executeMcpListTools(profile);
+          return;
+        }
+
+        if (action === 'mcp-reset-args' && selectedToolName) {
+          const currentTool = mcpTools.find((t) => t.name === selectedToolName);
+          if (currentTool) {
+            toolArgsDraftByName.set(
+              selectedToolName,
+              JSON.stringify(buildArgsTemplate(currentTool.inputSchema), null, 2),
+            );
+            argsValidationError = null;
+            renderView();
+          }
+          return;
+        }
+
+        if (action === 'mcp-format-args' && selectedToolName) {
+          const currentDraft = toolArgsDraftByName.get(selectedToolName) ?? '{}';
+          const parsed = parseArgsJsonObject(currentDraft);
+          if (!parsed.ok) {
+            argsValidationError = parsed.error;
+            renderView();
+            return;
+          }
+          toolArgsDraftByName.set(selectedToolName, JSON.stringify(parsed.value, null, 2));
+          argsValidationError = null;
+          renderView();
+          return;
+        }
+
+        if (action === 'mcp-call-tool' && selectedToolName) {
+          const currentDraft = toolArgsDraftByName.get(selectedToolName) ?? '{}';
+          const parsed = parseArgsJsonObject(currentDraft);
+          if (!parsed.ok) {
+            argsValidationError = parsed.error;
+            renderView();
+            ctx.toast(`入参 JSON 格式无效：${parsed.error}`, true);
+            return;
+          }
+          argsValidationError = null;
+          await executeMcpCallTool(profile, selectedToolName, parsed.value);
+          return;
+        }
+
+        if (action === 'mcp-retry-after-auth' && lastCallRequest) {
+          await executeMcpCallTool(profile, lastCallRequest.name, lastCallRequest.arguments, {
+            isRetry: true,
+          });
+          return;
+        }
+
+        if (action === 'mcp-refresh-and-retry') {
+          if (!tokenState?.refreshToken) {
+            ctx.toast('当前缺少可用的 refresh_token，请重新发起连接器授权', true);
+            return;
+          }
+          const refreshed = await executeRefreshToken(profile);
+          if (refreshed && lastCallRequest) {
+            await executeMcpCallTool(profile, lastCallRequest.name, lastCallRequest.arguments, {
+              isRetry: true,
+            });
+          }
+          return;
+        }
+
+        if (action === 'mcp-copy-auth-url' && lastCallResult?.authRequired?.authUrl) {
+          await copyText(lastCallResult.authRequired.authUrl);
+          ctx.toast('已复制授权链接');
+          return;
+        }
+
+        if (action === 'mcp-copy-result-raw' && lastCallResult) {
+          await copyText(JSON.stringify(lastCallResult.raw ?? lastCallResult, null, 2));
+          ctx.toast('已复制原始返回 JSON');
         }
       });
     });
   }
 
   return { render };
+}
+
+function renderOAuthSection({
+  profile,
+  status,
+  endpoints,
+  tokenState,
+  decoded,
+  remaining,
+  busyAction,
+  revealSecret,
+  revealRefreshToken,
+  selectedTokenTypeHint,
+  lastStartResult,
+  lastExchange,
+  lastExchangeLabel,
+}) {
+  const hasManualOverride = Boolean(
+    profile.endpoints.authorizationEndpoint ||
+      profile.endpoints.tokenEndpoint ||
+      profile.endpoints.revocationEndpoint ||
+      profile.endpoints.introspectionEndpoint,
+  );
+
+  return `
+    <section class="connector-panel">
+      <div class="connector-panel-head">
+        <div>
+          <h3>来源客户端参数与 OAuth 元数据发现</h3>
+          <p>修改后立即同步至当前激活配置方案；自动发现优先读取 &lt;issuer&gt;/.well-known/oauth-authorization-server</p>
+        </div>
+        <div class="editor-actions">
+          <button
+            type="button"
+            class="btn btn-sm"
+            data-connector-action="discover"
+            ${busyAction ? 'disabled' : ''}
+          >
+            ${busyAction === 'discover' ? '发现中...' : '发现元数据（.well-known）'}
+          </button>
+        </div>
+      </div>
+
+      <div class="connector-panel-body">
+        <form id="connector-config-form">
+          <div class="field-grid">
+            <div class="field">
+              <label for="cn-oauthIssuer">OAuth Issuer</label>
+              <input
+                id="cn-oauthIssuer"
+                name="oauthIssuer"
+                class="is-mono"
+                type="url"
+                value="${escapeAttr(profile.endpoints.oauthIssuer)}"
+                placeholder="https://qaqtopen.qingtui.com/oauth-login"
+              />
+            </div>
+            <div class="field">
+              <label for="cn-resource">目标 MCP resource（RFC 8707）</label>
+              <input
+                id="cn-resource"
+                name="resource"
+                class="is-mono"
+                type="url"
+                value="${escapeAttr(profile.sourceClient.resource || profile.endpoints.mcpEndpoint)}"
+                placeholder="https://qaqtai.qingtui.com/mcp"
+              />
+            </div>
+            <div class="field">
+              <label for="cn-clientId">来源客户端 client_id</label>
+              <input
+                id="cn-clientId"
+                name="clientId"
+                class="is-mono"
+                type="text"
+                value="${escapeAttr(profile.sourceClient.clientId)}"
+                placeholder="输入预置来源客户端 client_id"
+              />
+            </div>
+            <div class="field">
+              <label for="cn-clientSecret">来源客户端 client_secret</label>
+              <div class="secret-input-wrap">
+                <input
+                  id="cn-clientSecret"
+                  name="clientSecret"
+                  class="is-mono"
+                  type="${revealSecret ? 'text' : 'password'}"
+                  value="${escapeAttr(profile.sourceClient.clientSecret)}"
+                  placeholder="输入预置来源客户端 client_secret"
+                  autocomplete="off"
+                />
+                <button type="button" class="btn btn-sm" data-connector-action="toggle-secret">
+                  ${revealSecret ? '隐藏' : '显示'}
+                </button>
+              </div>
+            </div>
+            <div class="field">
+              <label for="cn-scope">请求 scope</label>
+              <input
+                id="cn-scope"
+                name="scope"
+                class="is-mono"
+                type="text"
+                value="${escapeAttr(profile.sourceClient.scope || 'mcp')}"
+                placeholder="mcp"
+              />
+            </div>
+            <div class="field">
+              <label for="cn-tokenAuthMethod">客户端认证方式</label>
+              <select id="cn-tokenAuthMethod" name="tokenAuthMethod">
+                <option value="client_secret_basic" ${profile.sourceClient.tokenAuthMethod === 'client_secret_basic' ? 'selected' : ''}>client_secret_basic（Basic Header）</option>
+                <option value="client_secret_post" ${profile.sourceClient.tokenAuthMethod === 'client_secret_post' ? 'selected' : ''}>client_secret_post（Form Body）</option>
+              </select>
+            </div>
+            <div class="field field-full">
+              <label for="cn-redirectUri">本地回调 redirect_uri</label>
+              <input
+                id="cn-redirectUri"
+                name="redirectUri"
+                class="is-mono"
+                type="url"
+                value="${escapeAttr(profile.sourceClient.redirectUri)}"
+                placeholder="http://127.0.0.1:38080/oauth/callback"
+              />
+              <span class="field-hint">支持默认 /oauth/callback 或任意自定义本机回调路径，须与轻推 OAuth 服务中预置的来源客户端回调路径一致</span>
+            </div>
+          </div>
+
+          <details class="optional-overrides" ${hasManualOverride ? 'open' : ''}>
+            <summary>手动覆盖 OAuth 端点地址（可选，填写后优先于 .well-known 自动发现）</summary>
+            <div class="field-grid">
+              <div class="field">
+                <label for="cn-authorizationEndpoint">authorization_endpoint</label>
+                <input id="cn-authorizationEndpoint" name="authorizationEndpoint" class="is-mono" type="url" value="${escapeAttr(profile.endpoints.authorizationEndpoint)}" placeholder="留空采用自动发现" />
+              </div>
+              <div class="field">
+                <label for="cn-tokenEndpoint">token_endpoint</label>
+                <input id="cn-tokenEndpoint" name="tokenEndpoint" class="is-mono" type="url" value="${escapeAttr(profile.endpoints.tokenEndpoint)}" placeholder="留空采用自动发现" />
+              </div>
+              <div class="field">
+                <label for="cn-revocationEndpoint">revocation_endpoint</label>
+                <input id="cn-revocationEndpoint" name="revocationEndpoint" class="is-mono" type="url" value="${escapeAttr(profile.endpoints.revocationEndpoint)}" placeholder="留空采用自动发现" />
+              </div>
+              <div class="field">
+                <label for="cn-introspectionEndpoint">introspection_endpoint</label>
+                <input id="cn-introspectionEndpoint" name="introspectionEndpoint" class="is-mono" type="url" value="${escapeAttr(profile.endpoints.introspectionEndpoint)}" placeholder="留空采用自动发现" />
+              </div>
+            </div>
+          </details>
+
+          <div class="token-toolbar">
+            <button type="submit" class="btn" ${busyAction ? 'disabled' : ''}>保存来源客户端配置</button>
+            ${
+              status?.discovery?.fetchedAt
+                ? `<span class="field-hint">最近元数据发现时间：${escapeHtml(formatIso(status.discovery.fetchedAt))}</span>`
+                : status?.discovery?.lastError
+                  ? `<span class="field-hint" style="color: var(--status-danger)">上次自动发现失败：${escapeHtml(status.discovery.lastError)}</span>`
+                  : '<span class="field-hint">尚未执行元数据发现，发起授权时将按需自动发现</span>'
+            }
+          </div>
+        </form>
+
+        <table class="endpoint-table" aria-label="已解析的 OAuth 端点">
+          <tbody>
+            ${renderEndpointRow('authorization_endpoint', endpoints.authorizationEndpoint)}
+            ${renderEndpointRow('token_endpoint', endpoints.tokenEndpoint)}
+            ${renderEndpointRow('revocation_endpoint', endpoints.revocationEndpoint)}
+            ${renderEndpointRow('introspection_endpoint', endpoints.introspectionEndpoint)}
+          </tbody>
+        </table>
+
+        ${
+          lastStartResult
+            ? `
+              <div class="auth-link-box">
+                <div class="auth-link-header">
+                  <span>已生成连接器入口链接（PKCE S256 · 事务有效至 ${escapeHtml(formatIso(lastStartResult.expiresAt))}）</span>
+                  <div class="editor-actions">
+                    <button type="button" class="btn btn-sm" data-connector-action="copy-auth-url">复制链接</button>
+                    <a class="btn btn-sm btn-primary" href="${escapeAttr(lastStartResult.authorizationUrl)}" target="_blank" rel="opener">打开授权页</a>
+                  </div>
+                </div>
+                <p class="auth-link-url">${escapeHtml(lastStartResult.authorizationUrl)}</p>
+                <div class="field-hint">
+                  state: <code>${escapeHtml(lastStartResult.state)}</code> · code_challenge: <code>${escapeHtml(lastStartResult.codeChallenge)}</code>
+                </div>
+              </div>
+            `
+            : ''
+        }
+      </div>
+    </section>
+
+    <section class="connector-panel">
+      <div class="connector-panel-head">
+        <div>
+          <h3>用户身份令牌 JWT 解码与生命周期调试</h3>
+          <p>本地解析 JWT claims（不验签），支持手动轮换刷新、状态查询、撤销与清空本地授权态</p>
+        </div>
+        <div class="editor-actions">
+          <button
+            type="button"
+            class="btn btn-sm"
+            data-connector-action="refresh-status"
+            ${busyAction ? 'disabled' : ''}
+          >
+            刷新视图
+          </button>
+        </div>
+      </div>
+
+      <div class="connector-panel-body">
+        ${
+          tokenState
+            ? renderTokenDetails(tokenState, decoded, remaining, revealRefreshToken)
+            : `
+              <div class="connector-empty">
+                当前方案尚未持有连接器用户身份令牌。请先确认来源客户端配置，然后点击上方「发起连接器授权」完成扫码与授权。
+              </div>
+            `
+        }
+
+        <div class="token-toolbar">
+          <button
+            type="button"
+            class="btn"
+            data-connector-action="refresh-token"
+            ${busyAction || !tokenState?.refreshToken ? 'disabled' : ''}
+          >
+            ${busyAction === 'refresh-token' ? '刷新中...' : '刷新令牌（Refresh）'}
+          </button>
+
+          <select id="connector-token-hint" aria-label="Introspect 与 Revoke 目标令牌类型">
+            <option value="access_token" ${selectedTokenTypeHint === 'access_token' ? 'selected' : ''}>目标：access_token（用户身份令牌）</option>
+            <option value="refresh_token" ${selectedTokenTypeHint === 'refresh_token' ? 'selected' : ''}>目标：refresh_token</option>
+          </select>
+
+          <button
+            type="button"
+            class="btn"
+            data-connector-action="introspect"
+            ${busyAction || !tokenState ? 'disabled' : ''}
+          >
+            ${busyAction === 'introspect' ? '查询中...' : '查询状态（Introspect）'}
+          </button>
+
+          <button
+            type="button"
+            class="btn btn-danger"
+            data-connector-action="revoke"
+            ${busyAction || !tokenState ? 'disabled' : ''}
+          >
+            ${busyAction === 'revoke' ? '撤销中...' : '撤销令牌（Revoke）'}
+          </button>
+
+          <button
+            type="button"
+            class="btn btn-danger"
+            data-connector-action="clear-tokens"
+            ${busyAction || !tokenState ? 'disabled' : ''}
+          >
+            清空本地授权态 / 重新授权
+          </button>
+        </div>
+
+        ${
+          lastExchange
+            ? `
+              <div class="exchange-preview">
+                <div class="exchange-preview-head">
+                  <span>最近 OAuth 调用：${escapeHtml(lastExchangeLabel)}（HTTP ${escapeHtml(String(lastExchange.response?.status ?? '-'))} · ${escapeHtml(String(lastExchange.durationMs ?? 0))}ms）</span>
+                  <button type="button" class="btn btn-sm btn-ghost" data-connector-action="copy-exchange">复制原始 JSON</button>
+                </div>
+                <pre>${escapeHtml(JSON.stringify(lastExchange, null, 2))}</pre>
+              </div>
+            `
+            : ''
+        }
+      </div>
+    </section>
+  `;
+}
+
+function renderMcpDebugSection({
+  tokenState,
+  effectiveMcpEndpoint,
+  busyAction,
+  mcpTools,
+  selectedToolName,
+  toolFilter,
+  lastListResult,
+  lastCallResult,
+  lastCallRequest,
+  argsValidationError,
+  ensureToolDraft,
+}) {
+  const selectedTool = mcpTools.find((t) => t.name === selectedToolName) || null;
+  const draftText = selectedTool ? ensureToolDraft(selectedTool) : '{}';
+
+  return `
+    <section class="connector-panel">
+      <div class="mcp-debug-toolbar">
+        <div class="mcp-debug-endpoint-meta">
+          <span class="badge badge-discovered">来源：连接器用户身份令牌</span>
+          <span>MCP 端点</span>
+          <span class="mcp-debug-endpoint-url">${escapeHtml(effectiveMcpEndpoint || '未配置目标 MCP resource')}</span>
+          ${
+            lastListResult?.ok
+              ? `<span class="field-hint">已加载 ${mcpTools.length} 个工具（HTTP ${escapeHtml(String(lastListResult.httpStatus ?? 200))} · ${escapeHtml(String(lastListResult.durationMs))}ms${lastListResult.tokenRefreshed ? ' · 已自动刷新令牌' : ''}）</span>`
+              : ''
+          }
+        </div>
+        <div class="editor-actions">
+          <button
+            type="button"
+            class="btn btn-primary"
+            data-connector-action="mcp-list-tools"
+            ${busyAction || !tokenState ? 'disabled' : ''}
+          >
+            ${busyAction === 'mcp-list-tools' ? '拉取中...' : '拉取工具列表'}
+          </button>
+        </div>
+      </div>
+
+      ${
+        !tokenState
+          ? `
+            <div class="connector-panel-body">
+              <div class="connector-empty">
+                当前方案尚未获取连接器用户身份令牌，无法调用轻推 MCP Server。请先在「OAuth 与令牌管理」完成连接器授权，或直接点击右上角「发起连接器授权」。
+                <div style="margin-top: 10px;">
+                  <button type="button" class="btn btn-sm" data-connector-action="switch-to-oauth">前往 OAuth 与令牌管理</button>
+                </div>
+              </div>
+            </div>
+          `
+          : `
+            ${
+              lastListResult && !lastListResult.ok
+                ? renderListToolsErrorBanner(lastListResult, tokenState, busyAction)
+                : ''
+            }
+            <div class="mcp-debug-grid">
+              <aside class="mcp-tool-rail">
+                <div class="mcp-tool-rail-head">
+                  <div class="mcp-tool-rail-title">
+                    <span>MCP 工具列表</span>
+                    <span>${mcpTools.length} 个</span>
+                  </div>
+                  <input
+                    id="connector-mcp-filter"
+                    class="mcp-tool-search"
+                    type="search"
+                    value="${escapeAttr(toolFilter)}"
+                    placeholder="按工具名或描述筛选..."
+                    aria-label="筛选 MCP 工具"
+                    ${mcpTools.length === 0 ? 'disabled' : ''}
+                  />
+                </div>
+                <ul id="connector-mcp-tool-list" class="mcp-tool-list">
+                  ${renderToolListItems(mcpTools, selectedToolName, toolFilter)}
+                </ul>
+              </aside>
+
+              <div class="mcp-tool-stage">
+                ${
+                  selectedTool
+                    ? renderSelectedToolStage({
+                        tool: selectedTool,
+                        draftText,
+                        argsValidationError,
+                        busyAction,
+                      })
+                    : `
+                      <div class="connector-empty">
+                        ${
+                          mcpTools.length === 0
+                            ? '点击上方「拉取工具列表」，使用当前连接器用户身份令牌获取轻推 MCP Server 可用工具。'
+                            : '在左侧选择一个 MCP 工具以查看参数 JSON Schema 并填写调用入参。'
+                        }
+                      </div>
+                    `
+                }
+
+                ${
+                  lastCallResult
+                    ? renderCallResultPanel({
+                        result: lastCallResult,
+                        lastCallRequest,
+                        tokenState,
+                        busyAction,
+                      })
+                    : ''
+                }
+              </div>
+            </div>
+          `
+      }
+    </section>
+  `;
+}
+
+function renderListToolsErrorBanner(listResult, tokenState, busyAction) {
+  if (listResult.isUnauthorized) {
+    return `
+      <div class="mcp-banner is-danger" role="alert">
+        <div class="mcp-banner-title">
+          <span>tools/list 返回 HTTP 401：连接器用户身份令牌无效或已过期</span>
+          <span class="badge badge-danger">HTTP 401</span>
+        </div>
+        <div>${escapeHtml(listResult.hint || '请刷新令牌或重新发起连接器授权后重试。')}</div>
+        ${
+          listResult.wwwAuthenticate
+            ? `<div class="field-hint" style="color: inherit;">WWW-Authenticate: <code>${escapeHtml(listResult.wwwAuthenticate)}</code></div>`
+            : ''
+        }
+        <div class="mcp-banner-actions">
+          <button
+            type="button"
+            class="btn btn-sm"
+            data-connector-action="refresh-token"
+            ${busyAction || !tokenState?.refreshToken ? 'disabled' : ''}
+          >
+            刷新令牌（Refresh）
+          </button>
+          <button
+            type="button"
+            class="btn btn-sm btn-primary"
+            data-connector-action="start-oauth"
+            ${busyAction ? 'disabled' : ''}
+          >
+            重新发起连接器授权
+          </button>
+        </div>
+      </div>
+    `;
+  }
+  return `
+    <div class="mcp-banner is-danger" role="alert">
+      <div class="mcp-banner-title">
+        <span>tools/list 调用失败（HTTP ${escapeHtml(String(listResult.httpStatus ?? 'N/A'))}）</span>
+      </div>
+      <div>${escapeHtml(listResult.errorMessage || '未能获取 MCP 工具列表')}</div>
+    </div>
+  `;
+}
+
+function renderToolListItems(tools, selectedToolName, filterText) {
+  if (!tools.length) {
+    return '<li class="obs-empty">尚未拉取工具列表</li>';
+  }
+  const needle = (filterText || '').trim().toLowerCase();
+  const filtered = needle
+    ? tools.filter((t) =>
+        `${t.name} ${t.description || ''}`.toLowerCase().includes(needle),
+      )
+    : tools;
+
+  if (!filtered.length) {
+    return '<li class="obs-empty">无匹配工具</li>';
+  }
+
+  return filtered
+    .map((tool) => {
+      const propCount = Object.keys(tool.inputSchema?.properties || {}).length;
+      const isSelected = tool.name === selectedToolName;
+      return `
+        <li>
+          <button
+            type="button"
+            class="mcp-tool-item ${isSelected ? 'is-selected' : ''}"
+            data-mcp-select-tool="${escapeAttr(tool.name)}"
+          >
+            <div class="mcp-tool-item-top">
+              <span class="mcp-tool-name" title="${escapeAttr(tool.name)}">${escapeHtml(tool.name)}</span>
+              <span class="badge">${propCount} 参数</span>
+            </div>
+            <span class="mcp-tool-desc">${escapeHtml(tool.description || '无描述')}</span>
+          </button>
+        </li>
+      `;
+    })
+    .join('');
+}
+
+function renderSelectedToolStage({ tool, draftText, argsValidationError, busyAction }) {
+  const properties = tool.inputSchema?.properties && typeof tool.inputSchema.properties === 'object'
+    ? tool.inputSchema.properties
+    : {};
+  const requiredSet = new Set(
+    Array.isArray(tool.inputSchema?.required) ? tool.inputSchema.required : [],
+  );
+  const propEntries = Object.entries(properties);
+
+  return `
+    <div class="mcp-tool-header">
+      <div>
+        <h4>${escapeHtml(tool.name)}</h4>
+        <p>${escapeHtml(tool.description || '该工具未提供描述说明')}</p>
+      </div>
+    </div>
+
+    ${
+      propEntries.length > 0
+        ? `
+          <table class="mcp-schema-table" aria-label="工具参数定义">
+            <thead>
+              <tr>
+                <th>参数名</th>
+                <th>类型</th>
+                <th>必填</th>
+                <th>说明</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${propEntries
+                .map(([key, def]) => {
+                  const typeLabel = formatSchemaType(def);
+                  const isReq = requiredSet.has(key);
+                  const desc = typeof def?.description === 'string' ? def.description : '-';
+                  return `
+                    <tr>
+                      <td class="is-mono" style="font-family: var(--font-mono); font-weight: 500;">${escapeHtml(key)}</td>
+                      <td style="font-family: var(--font-mono); color: var(--ink-secondary);">${escapeHtml(typeLabel)}</td>
+                      <td>${isReq ? '<span class="badge badge-warn">必填</span>' : '<span class="badge">可选</span>'}</td>
+                      <td>${escapeHtml(desc)}</td>
+                    </tr>
+                  `;
+                })
+                .join('')}
+            </tbody>
+          </table>
+        `
+        : '<div class="field-hint">该工具无声明入参字段，可直接传入 <code>{}</code> 执行调用。</div>'
+    }
+
+    <details class="optional-overrides">
+      <summary>查看原始参数 JSON Schema</summary>
+      <pre class="obs-json">${escapeHtml(JSON.stringify(tool.inputSchema || { type: 'object', properties: {} }, null, 2))}</pre>
+    </details>
+
+    <div class="mcp-args-block">
+      <div class="mcp-args-head">
+        <label for="connector-mcp-args">调用入参（JSON 对象）</label>
+        <div class="editor-actions">
+          <button type="button" class="btn btn-sm" data-connector-action="mcp-reset-args" ${busyAction ? 'disabled' : ''}>
+            生成示例入参
+          </button>
+          <button type="button" class="btn btn-sm" data-connector-action="mcp-format-args" ${busyAction ? 'disabled' : ''}>
+            格式化 JSON
+          </button>
+        </div>
+      </div>
+
+      <textarea
+        id="connector-mcp-args"
+        class="mcp-args-textarea ${argsValidationError ? 'is-invalid' : ''}"
+        spellcheck="false"
+        placeholder="{}"
+      >${escapeHtml(draftText)}</textarea>
+
+      <div id="connector-mcp-args-error" class="mcp-args-error">${escapeHtml(argsValidationError || '')}</div>
+
+      <div class="mcp-args-actions">
+        <span class="field-hint">快捷键：Cmd / Ctrl + Enter 立即执行 · 调用结果同步推送至全链路实时观测面板</span>
+        <button
+          type="button"
+          class="btn btn-primary"
+          data-connector-action="mcp-call-tool"
+          ${busyAction ? 'disabled' : ''}
+        >
+          ${busyAction === 'mcp-call-tool' ? '执行中...' : '执行工具调用'}
+        </button>
+      </div>
+    </div>
+  `;
+}
+
+function renderCallResultPanel({ result, lastCallRequest, tokenState, busyAction }) {
+  const statusPillClass = result.ok ? 'is-live' : result.isUnauthorized ? 'is-error' : 'is-warn';
+  const statusPillText = result.ok
+    ? '调用成功'
+    : result.isUnauthorized
+      ? 'HTTP 401 未授权'
+      : 'MCP 返回 isError';
+
+  const formattedContent = tryPrettyJson(result.contentText);
+
+  return `
+    <div class="mcp-result-panel" id="connector-mcp-result">
+      <div class="mcp-result-bar">
+        <div class="mcp-result-badges">
+          <span class="status-pill ${statusPillClass}">${escapeHtml(statusPillText)}</span>
+          <span class="badge">工具: ${escapeHtml(result.toolName)}</span>
+          <span class="badge ${result.httpStatus === 401 ? 'badge-danger' : result.httpStatus === 200 ? 'badge-discovered' : ''}">HTTP ${escapeHtml(String(result.httpStatus ?? 'N/A'))}</span>
+          <span class="badge ${result.isError ? 'badge-warn' : ''}">isError: ${result.isError ? 'true' : 'false'}</span>
+          ${
+            result.errorCode
+              ? `<span class="badge badge-danger">error_code: ${escapeHtml(result.errorCode)}</span>`
+              : ''
+          }
+          <span class="badge">${escapeHtml(String(result.durationMs))}ms</span>
+          ${result.tokenRefreshed ? '<span class="badge badge-discovered">已自动刷新令牌</span>' : ''}
+        </div>
+        <span class="badge badge-discovered">来源：${escapeHtml(result.tokenSourceLabel || '连接器用户身份令牌')}</span>
+      </div>
+
+      ${
+        result.isUnauthorized
+          ? `
+            <div class="mcp-banner is-danger" role="alert">
+              <div class="mcp-banner-title">HTTP 401：连接器用户身份令牌无效或已过期</div>
+              <div>${escapeHtml(result.hint || '请点击「刷新令牌（Refresh）」续期，或重新发起连接器授权。')}</div>
+              ${
+                result.wwwAuthenticate
+                  ? `<div class="field-hint" style="color: inherit;">WWW-Authenticate: <code>${escapeHtml(result.wwwAuthenticate)}</code></div>`
+                  : ''
+              }
+              <div class="mcp-banner-actions">
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  data-connector-action="mcp-refresh-and-retry"
+                  ${busyAction || !tokenState?.refreshToken ? 'disabled' : ''}
+                >
+                  ${busyAction === 'refresh-token' || busyAction === 'mcp-retry-tool' ? '处理中...' : '刷新令牌并重试本次调用'}
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  data-connector-action="refresh-token"
+                  ${busyAction || !tokenState?.refreshToken ? 'disabled' : ''}
+                >
+                  仅刷新令牌（Refresh）
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-sm btn-primary"
+                  data-connector-action="start-oauth"
+                  ${busyAction ? 'disabled' : ''}
+                >
+                  重新发起连接器授权
+                </button>
+              </div>
+            </div>
+          `
+          : ''
+      }
+
+      ${
+        result.authRequired
+          ? `
+            <div class="mcp-auth-callout" role="region" aria-label="外部补授权引导">
+              <div class="mcp-auth-callout-head">
+                <span class="mcp-auth-callout-title">需要用户完成外部补授权（USER_NOT_AUTHORIZED）</span>
+                ${
+                  result.authRequired.firstAuth === true
+                    ? '<span class="badge badge-warn">首次授权</span>'
+                    : result.authRequired.firstAuth === false
+                      ? '<span class="badge badge-warn">增量补授权</span>'
+                      : ''
+                }
+              </div>
+              <p class="mcp-auth-message">${escapeHtml(result.authRequired.authMessage)}</p>
+              ${
+                Array.isArray(result.authRequired.missingPermissions) &&
+                result.authRequired.missingPermissions.length > 0
+                  ? `
+                    <div class="mcp-auth-perms">
+                      <span>缺少权限点：</span>
+                      ${result.authRequired.missingPermissions
+                        .map((perm) => `<span class="badge badge-warn">${escapeHtml(perm)}</span>`)
+                        .join('')}
+                    </div>
+                  `
+                  : ''
+              }
+              ${
+                result.authRequired.authUrl
+                  ? `<p class="mcp-auth-link-preview">${escapeHtml(result.authRequired.authUrl)}</p>`
+                  : ''
+              }
+              <div class="mcp-auth-actions">
+                ${
+                  result.authRequired.authUrl
+                    ? `
+                      <a
+                        class="btn btn-primary"
+                        href="${escapeAttr(result.authRequired.authUrl)}"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        打开授权链接
+                      </a>
+                      <button type="button" class="btn btn-sm" data-connector-action="mcp-copy-auth-url">
+                        复制授权链接
+                      </button>
+                    `
+                    : ''
+                }
+                <button
+                  type="button"
+                  class="btn"
+                  data-connector-action="mcp-retry-after-auth"
+                  ${busyAction || !lastCallRequest ? 'disabled' : ''}
+                >
+                  ${busyAction === 'mcp-retry-tool' ? '正在重试调用...' : '授权完成后重试本次调用'}
+                </button>
+              </div>
+            </div>
+          `
+          : ''
+      }
+
+      ${
+        !result.ok && !result.isUnauthorized && !result.authRequired && (result.hint || result.errorDetail?.message)
+          ? `
+            <div class="mcp-banner is-warn" role="alert">
+              <div class="mcp-banner-title">
+                <span>MCP 业务拒绝${result.errorCode ? `（${escapeHtml(result.errorCode)}）` : ''}</span>
+              </div>
+              ${result.hint ? `<div>${escapeHtml(result.hint)}</div>` : ''}
+              ${result.errorDetail?.message ? `<div>服务端说明：${escapeHtml(result.errorDetail.message)}</div>` : ''}
+            </div>
+          `
+          : ''
+      }
+
+      <div class="mcp-result-body">
+        ${
+          formattedContent
+            ? `
+              <div class="mcp-result-section-head">
+                <span>返回内容（content）</span>
+              </div>
+              <pre class="mcp-code-box">${escapeHtml(formattedContent)}</pre>
+            `
+            : ''
+        }
+
+        <div class="mcp-result-section-head">
+          <span>原始返回 JSON</span>
+          <button type="button" class="btn btn-sm btn-ghost" data-connector-action="mcp-copy-result-raw">
+            复制原始 JSON
+          </button>
+        </div>
+        <pre class="mcp-code-box">${escapeHtml(JSON.stringify(result.raw ?? result, null, 2))}</pre>
+      </div>
+    </div>
+  `;
+}
+
+function buildArgsTemplate(inputSchema) {
+  const properties = inputSchema?.properties;
+  if (!properties || typeof properties !== 'object') {
+    return {};
+  }
+  const result = {};
+  for (const [key, def] of Object.entries(properties)) {
+    if (!def || typeof def !== 'object') {
+      result[key] = '';
+      continue;
+    }
+    if (def.default !== undefined) {
+      result[key] = def.default;
+      continue;
+    }
+    if (Array.isArray(def.enum) && def.enum.length > 0) {
+      result[key] = def.enum[0];
+      continue;
+    }
+    const schemaType = Array.isArray(def.type) ? def.type[0] : def.type;
+    switch (schemaType) {
+      case 'number':
+      case 'integer':
+        result[key] = 0;
+        break;
+      case 'boolean':
+        result[key] = false;
+        break;
+      case 'array':
+        result[key] = [];
+        break;
+      case 'object':
+        result[key] = {};
+        break;
+      default:
+        result[key] = '';
+    }
+  }
+  return result;
+}
+
+function formatSchemaType(def) {
+  if (!def || typeof def !== 'object') return 'any';
+  if (Array.isArray(def.enum) && def.enum.length > 0) {
+    return `enum(${def.enum.map((v) => JSON.stringify(v)).join(' | ')})`;
+  }
+  if (Array.isArray(def.type)) {
+    return def.type.join(' | ');
+  }
+  return def.type || 'any';
+}
+
+function parseArgsJsonObject(rawText) {
+  const trimmed = String(rawText ?? '').trim();
+  if (!trimmed) {
+    return { ok: true, value: {} };
+  }
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ok: false, error: '入参必须是 JSON 对象（例如 {"keyword": "测试"}）' };
+    }
+    return { ok: true, value: parsed };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '无效 JSON' };
+  }
+}
+
+function tryPrettyJson(text) {
+  if (!text) return '';
+  const trimmed = String(text).trim();
+  if (!trimmed) return '';
+  try {
+    return JSON.stringify(JSON.parse(trimmed), null, 2);
+  } catch {
+    return trimmed;
+  }
 }
 
 function renderEndpointRow(name, endpoint) {

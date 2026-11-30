@@ -21,6 +21,10 @@ export function createConnectorTab(container, ctx) {
   let autoRefreshTriggeredForToken = null;
   let loadedProfileId = null;
 
+  // 来源客户端配置表单未保存草稿，避免重绘（如发起授权、显示密钥、状态刷新）清空已输入内容
+  let configDraft = null;
+  let configDraftProfileId = null;
+
   // 原始 MCP 工具调试状态
   let mcpTools = [];
   let selectedToolName = null;
@@ -85,6 +89,9 @@ export function createConnectorTab(container, ctx) {
   function isEditingConnectorInput() {
     const activeEl = document.activeElement;
     if (!activeEl || !container.contains(activeEl)) return false;
+    if (activeSubTab === 'oauth') {
+      return Boolean(activeEl.closest('#connector-config-form'));
+    }
     if (activeSubTab === 'mcp-debug') {
       return activeEl.id === 'connector-mcp-args' || activeEl.id === 'connector-mcp-filter';
     }
@@ -92,6 +99,112 @@ export function createConnectorTab(container, ctx) {
       return activeEl.id === 'connector-chat-input';
     }
     return false;
+  }
+
+  function getSavedConfigValues(profile) {
+    return {
+      oauthIssuer: profile.endpoints.oauthIssuer || '',
+      resource: profile.sourceClient.resource || profile.endpoints.mcpEndpoint || '',
+      clientId: profile.sourceClient.clientId || '',
+      clientSecret: profile.sourceClient.clientSecret || '',
+      scope: profile.sourceClient.scope || 'mcp',
+      tokenAuthMethod: profile.sourceClient.tokenAuthMethod || 'client_secret_basic',
+      redirectUri: profile.sourceClient.redirectUri || '',
+      authorizationEndpoint: profile.endpoints.authorizationEndpoint || '',
+      tokenEndpoint: profile.endpoints.tokenEndpoint || '',
+      revocationEndpoint: profile.endpoints.revocationEndpoint || '',
+      introspectionEndpoint: profile.endpoints.introspectionEndpoint || '',
+    };
+  }
+
+  function clearConfigDraft() {
+    configDraft = null;
+    configDraftProfileId = null;
+  }
+
+  function isConfigValuesEqual(a, b) {
+    return (
+      a.oauthIssuer === b.oauthIssuer &&
+      a.resource === b.resource &&
+      a.clientId === b.clientId &&
+      a.clientSecret === b.clientSecret &&
+      a.scope === b.scope &&
+      a.tokenAuthMethod === b.tokenAuthMethod &&
+      a.redirectUri === b.redirectUri &&
+      a.authorizationEndpoint === b.authorizationEndpoint &&
+      a.tokenEndpoint === b.tokenEndpoint &&
+      a.revocationEndpoint === b.revocationEndpoint &&
+      a.introspectionEndpoint === b.introspectionEndpoint
+    );
+  }
+
+  function readConfigFormValues(formEl) {
+    const fd = new FormData(formEl);
+    return {
+      oauthIssuer: String(fd.get('oauthIssuer') || ''),
+      resource: String(fd.get('resource') || ''),
+      clientId: String(fd.get('clientId') || ''),
+      clientSecret: String(fd.get('clientSecret') || ''),
+      scope: String(fd.get('scope') || ''),
+      tokenAuthMethod: String(fd.get('tokenAuthMethod') || 'client_secret_basic'),
+      redirectUri: String(fd.get('redirectUri') || ''),
+      authorizationEndpoint: String(fd.get('authorizationEndpoint') || ''),
+      tokenEndpoint: String(fd.get('tokenEndpoint') || ''),
+      revocationEndpoint: String(fd.get('revocationEndpoint') || ''),
+      introspectionEndpoint: String(fd.get('introspectionEndpoint') || ''),
+    };
+  }
+
+  function syncConfigDraftFromDom(profile) {
+    if (!profile) return;
+    const configForm = container.querySelector('#connector-config-form');
+    if (!configForm) return;
+    const values = readConfigFormValues(configForm);
+    const saved = getSavedConfigValues(profile);
+    if (isConfigValuesEqual(values, saved)) {
+      clearConfigDraft();
+    } else {
+      configDraft = values;
+      configDraftProfileId = profile.id;
+    }
+  }
+
+  function getEffectiveConfigValues(profile) {
+    if (configDraft && configDraftProfileId === profile.id) {
+      return configDraft;
+    }
+    return getSavedConfigValues(profile);
+  }
+
+  function hasUnsavedConfigDraft(profile) {
+    syncConfigDraftFromDom(profile);
+    return Boolean(configDraft && configDraftProfileId === profile.id);
+  }
+
+  function buildConfigUpdatePayload(values) {
+    return {
+      endpoints: {
+        oauthIssuer: String(values.oauthIssuer || '').trim(),
+        authorizationEndpoint: String(values.authorizationEndpoint || '').trim(),
+        tokenEndpoint: String(values.tokenEndpoint || '').trim(),
+        revocationEndpoint: String(values.revocationEndpoint || '').trim(),
+        introspectionEndpoint: String(values.introspectionEndpoint || '').trim(),
+      },
+      sourceClient: {
+        clientId: String(values.clientId || '').trim(),
+        clientSecret: String(values.clientSecret || ''),
+        scope: String(values.scope || 'mcp').trim() || 'mcp',
+        resource: String(values.resource || '').trim(),
+        redirectUri: String(values.redirectUri || '').trim(),
+        tokenAuthMethod: String(values.tokenAuthMethod || 'client_secret_basic'),
+      },
+    };
+  }
+
+  async function persistConfigValues(profile, values) {
+    await api.updateProfile(profile.id, buildConfigUpdatePayload(values));
+    clearConfigDraft();
+    await ctx.reloadConfig();
   }
 
   function computeRemainingSeconds() {
@@ -235,6 +348,7 @@ export function createConnectorTab(container, ctx) {
       return;
     }
     if (loadedProfileId !== profile.id) {
+      clearConfigDraft();
       lastStartResult = null;
       lastExchange = null;
       lastExchangeLabel = '';
@@ -393,7 +507,7 @@ export function createConnectorTab(container, ctx) {
         ${
           activeSubTab === 'oauth'
             ? renderOAuthSection({
-                profile,
+                configValues: getEffectiveConfigValues(profile),
                 status,
                 endpoints,
                 tokenState,
@@ -447,9 +561,14 @@ export function createConnectorTab(container, ctx) {
   }
 
   async function executeStartOAuth(profile) {
+    const shouldSaveDraft = hasUnsavedConfigDraft(profile);
+    const pendingDraftValues = shouldSaveDraft ? { ...configDraft } : null;
     busyAction = 'start-oauth';
     renderView();
     try {
+      if (pendingDraftValues) {
+        await persistConfigValues(profile, pendingDraftValues);
+      }
       const res = await requestJson(
         `/api/connector/oauth/start?profileId=${encodeURIComponent(profile.id)}`,
         { method: 'POST' },
@@ -644,6 +763,7 @@ export function createConnectorTab(container, ctx) {
       tabBtn.addEventListener('click', () => {
         const nextTab = tabBtn.dataset.connectorSubtab;
         if (nextTab && nextTab !== activeSubTab) {
+          syncConfigDraftFromDom(profile);
           activeSubTab = nextTab;
           if (nextTab === 'web-chat') {
             shouldScrollChatToBottom = true;
@@ -683,30 +803,20 @@ export function createConnectorTab(container, ctx) {
     });
 
     const configForm = container.querySelector('#connector-config-form');
+    const handleConfigFormInput = () => {
+      syncConfigDraftFromDom(profile);
+    };
+    configForm?.addEventListener('input', handleConfigFormInput);
+    configForm?.addEventListener('change', handleConfigFormInput);
     configForm?.addEventListener('submit', async (event) => {
       event.preventDefault();
-      const fd = new FormData(configForm);
+      const values = readConfigFormValues(configForm);
+      configDraft = values;
+      configDraftProfileId = profile.id;
       busyAction = 'save-config';
       renderView();
       try {
-        await api.updateProfile(profile.id, {
-          endpoints: {
-            oauthIssuer: String(fd.get('oauthIssuer') || '').trim(),
-            authorizationEndpoint: String(fd.get('authorizationEndpoint') || '').trim(),
-            tokenEndpoint: String(fd.get('tokenEndpoint') || '').trim(),
-            revocationEndpoint: String(fd.get('revocationEndpoint') || '').trim(),
-            introspectionEndpoint: String(fd.get('introspectionEndpoint') || '').trim(),
-          },
-          sourceClient: {
-            clientId: String(fd.get('clientId') || '').trim(),
-            clientSecret: String(fd.get('clientSecret') || ''),
-            scope: String(fd.get('scope') || 'mcp').trim() || 'mcp',
-            resource: String(fd.get('resource') || '').trim(),
-            redirectUri: String(fd.get('redirectUri') || '').trim(),
-            tokenAuthMethod: String(fd.get('tokenAuthMethod') || 'client_secret_basic'),
-          },
-        });
-        await ctx.reloadConfig();
+        await persistConfigValues(profile, values);
         await fetchStatus(true);
         ctx.toast('已保存来源客户端配置');
       } catch (err) {
@@ -819,6 +929,7 @@ export function createConnectorTab(container, ctx) {
         }
 
         if (action === 'toggle-secret') {
+          syncConfigDraftFromDom(profile);
           revealSecret = !revealSecret;
           renderView();
           return;
@@ -860,9 +971,14 @@ export function createConnectorTab(container, ctx) {
         }
 
         if (action === 'discover') {
+          const shouldSaveDraft = hasUnsavedConfigDraft(profile);
+          const pendingDraftValues = shouldSaveDraft ? { ...configDraft } : null;
           busyAction = 'discover';
           renderView();
           try {
+            if (pendingDraftValues) {
+              await persistConfigValues(profile, pendingDraftValues);
+            }
             const res = await requestJson(
               `/api/connector/discover?profileId=${encodeURIComponent(profile.id)}`,
               { method: 'POST' },
@@ -1070,7 +1186,7 @@ export function createConnectorTab(container, ctx) {
 }
 
 function renderOAuthSection({
-  profile,
+  configValues,
   status,
   endpoints,
   tokenState,
@@ -1085,10 +1201,10 @@ function renderOAuthSection({
   lastExchangeLabel,
 }) {
   const hasManualOverride = Boolean(
-    profile.endpoints.authorizationEndpoint ||
-      profile.endpoints.tokenEndpoint ||
-      profile.endpoints.revocationEndpoint ||
-      profile.endpoints.introspectionEndpoint,
+    configValues.authorizationEndpoint ||
+      configValues.tokenEndpoint ||
+      configValues.revocationEndpoint ||
+      configValues.introspectionEndpoint,
   );
 
   return `
@@ -1120,7 +1236,7 @@ function renderOAuthSection({
                 name="oauthIssuer"
                 class="is-mono"
                 type="url"
-                value="${escapeAttr(profile.endpoints.oauthIssuer)}"
+                value="${escapeAttr(configValues.oauthIssuer)}"
                 placeholder="https://qaqtopen.qingtui.com/oauth-login"
               />
             </div>
@@ -1131,7 +1247,7 @@ function renderOAuthSection({
                 name="resource"
                 class="is-mono"
                 type="url"
-                value="${escapeAttr(profile.sourceClient.resource || profile.endpoints.mcpEndpoint)}"
+                value="${escapeAttr(configValues.resource)}"
                 placeholder="https://qaqtai.qingtui.com/v2/mcp"
               />
             </div>
@@ -1142,7 +1258,7 @@ function renderOAuthSection({
                 name="clientId"
                 class="is-mono"
                 type="text"
-                value="${escapeAttr(profile.sourceClient.clientId)}"
+                value="${escapeAttr(configValues.clientId)}"
                 placeholder="输入预置来源客户端 client_id"
               />
             </div>
@@ -1154,7 +1270,7 @@ function renderOAuthSection({
                   name="clientSecret"
                   class="is-mono"
                   type="${revealSecret ? 'text' : 'password'}"
-                  value="${escapeAttr(profile.sourceClient.clientSecret)}"
+                  value="${escapeAttr(configValues.clientSecret)}"
                   placeholder="输入预置来源客户端 client_secret"
                   autocomplete="off"
                 />
@@ -1170,15 +1286,15 @@ function renderOAuthSection({
                 name="scope"
                 class="is-mono"
                 type="text"
-                value="${escapeAttr(profile.sourceClient.scope || 'mcp')}"
+                value="${escapeAttr(configValues.scope)}"
                 placeholder="mcp"
               />
             </div>
             <div class="field">
               <label for="cn-tokenAuthMethod">客户端认证方式</label>
               <select id="cn-tokenAuthMethod" name="tokenAuthMethod">
-                <option value="client_secret_basic" ${profile.sourceClient.tokenAuthMethod === 'client_secret_basic' ? 'selected' : ''}>client_secret_basic（Basic Header）</option>
-                <option value="client_secret_post" ${profile.sourceClient.tokenAuthMethod === 'client_secret_post' ? 'selected' : ''}>client_secret_post（Form Body）</option>
+                <option value="client_secret_basic" ${configValues.tokenAuthMethod === 'client_secret_basic' ? 'selected' : ''}>client_secret_basic（Basic Header）</option>
+                <option value="client_secret_post" ${configValues.tokenAuthMethod === 'client_secret_post' ? 'selected' : ''}>client_secret_post（Form Body）</option>
               </select>
             </div>
             <div class="field field-full">
@@ -1188,7 +1304,7 @@ function renderOAuthSection({
                 name="redirectUri"
                 class="is-mono"
                 type="url"
-                value="${escapeAttr(profile.sourceClient.redirectUri)}"
+                value="${escapeAttr(configValues.redirectUri)}"
                 placeholder="http://127.0.0.1:38080/oauth/callback"
               />
               <span class="field-hint">支持默认 /oauth/callback 或任意自定义本机回调路径，须与轻推 OAuth 服务中预置的来源客户端回调路径一致</span>
@@ -1200,19 +1316,19 @@ function renderOAuthSection({
             <div class="field-grid">
               <div class="field">
                 <label for="cn-authorizationEndpoint">authorization_endpoint</label>
-                <input id="cn-authorizationEndpoint" name="authorizationEndpoint" class="is-mono" type="url" value="${escapeAttr(profile.endpoints.authorizationEndpoint)}" placeholder="留空采用自动发现" />
+                <input id="cn-authorizationEndpoint" name="authorizationEndpoint" class="is-mono" type="url" value="${escapeAttr(configValues.authorizationEndpoint)}" placeholder="留空采用自动发现" />
               </div>
               <div class="field">
                 <label for="cn-tokenEndpoint">token_endpoint</label>
-                <input id="cn-tokenEndpoint" name="tokenEndpoint" class="is-mono" type="url" value="${escapeAttr(profile.endpoints.tokenEndpoint)}" placeholder="留空采用自动发现" />
+                <input id="cn-tokenEndpoint" name="tokenEndpoint" class="is-mono" type="url" value="${escapeAttr(configValues.tokenEndpoint)}" placeholder="留空采用自动发现" />
               </div>
               <div class="field">
                 <label for="cn-revocationEndpoint">revocation_endpoint</label>
-                <input id="cn-revocationEndpoint" name="revocationEndpoint" class="is-mono" type="url" value="${escapeAttr(profile.endpoints.revocationEndpoint)}" placeholder="留空采用自动发现" />
+                <input id="cn-revocationEndpoint" name="revocationEndpoint" class="is-mono" type="url" value="${escapeAttr(configValues.revocationEndpoint)}" placeholder="留空采用自动发现" />
               </div>
               <div class="field">
                 <label for="cn-introspectionEndpoint">introspection_endpoint</label>
-                <input id="cn-introspectionEndpoint" name="introspectionEndpoint" class="is-mono" type="url" value="${escapeAttr(profile.endpoints.introspectionEndpoint)}" placeholder="留空采用自动发现" />
+                <input id="cn-introspectionEndpoint" name="introspectionEndpoint" class="is-mono" type="url" value="${escapeAttr(configValues.introspectionEndpoint)}" placeholder="留空采用自动发现" />
               </div>
             </div>
           </details>

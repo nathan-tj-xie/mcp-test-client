@@ -5,11 +5,18 @@ import type { ConnectorOAuthService } from './oauthService.js';
 import type {
   ConnectorMcpAuthRequiredInfo,
   ConnectorMcpCallToolResult,
+  ConnectorMcpChannel,
   ConnectorMcpListToolsResult,
+  ConnectorMcpObservabilityContext,
 } from './types.js';
 
 export const CONNECTOR_TOKEN_SOURCE = 'connector_user_token' as const;
 export const CONNECTOR_TOKEN_SOURCE_LABEL = '连接器用户身份令牌' as const;
+
+const CHANNEL_LABEL_MAP: Record<ConnectorMcpChannel, string> = {
+  connector_debug: '连接器原始工具调试',
+  connector_chat: '连接器网页对话',
+};
 
 export interface ConnectorMcpServiceOptions {
   connectorOAuth: ConnectorOAuthService;
@@ -74,8 +81,18 @@ export class ConnectorMcpService {
     };
   }
 
-  async listTools(profileId?: string): Promise<ConnectorMcpListToolsResult> {
+  async listTools(
+    profileId?: string,
+    obsContext?: ConnectorMcpObservabilityContext,
+  ): Promise<ConnectorMcpListToolsResult> {
     const ctx = await this.resolveContext(profileId);
+    const channel: ConnectorMcpChannel = obsContext?.channel ?? 'connector_debug';
+    const channelLabel = CHANNEL_LABEL_MAP[channel];
+    const sourceTag =
+      channel === 'connector_chat'
+        ? `${channelLabel}·${CONNECTOR_TOKEN_SOURCE_LABEL}`
+        : CONNECTOR_TOKEN_SOURCE_LABEL;
+
     const result = await this.mcpClient.listTools({
       endpoint: ctx.endpoint,
       token: ctx.accessToken,
@@ -89,11 +106,13 @@ export class ConnectorMcpService {
     this.observability.record({
       type: 'mcp',
       summary: result.ok
-        ? `MCP tools/list 成功（${result.tools.length} 个工具，来源=${CONNECTOR_TOKEN_SOURCE_LABEL}${ctx.tokenRefreshed ? '，已自动刷新' : ''}）`
-        : `MCP tools/list 失败（HTTP ${result.httpStatus ?? 'N/A'}，来源=${CONNECTOR_TOKEN_SOURCE_LABEL}${result.isUnauthorized ? '，令牌无效或已过期' : ''}）`,
-      correlationId: ctx.profileId,
+        ? `MCP tools/list 成功（${result.tools.length} 个工具，来源=${sourceTag}${ctx.tokenRefreshed ? '，已自动刷新' : ''}）`
+        : `MCP tools/list 失败（HTTP ${result.httpStatus ?? 'N/A'}，来源=${sourceTag}${result.isUnauthorized ? '，令牌无效或已过期' : ''}）`,
+      correlationId: obsContext?.correlationId ?? ctx.profileId,
       payload: {
         operation: 'tools/list',
+        channel,
+        channelLabel,
         source: CONNECTOR_TOKEN_SOURCE,
         sourceLabel: CONNECTOR_TOKEN_SOURCE_LABEL,
         tokenSource: CONNECTOR_TOKEN_SOURCE,
@@ -138,6 +157,7 @@ export class ConnectorMcpService {
   async callTool(
     params: { name: string; arguments?: Record<string, unknown> },
     profileId?: string,
+    obsContext?: ConnectorMcpObservabilityContext,
   ): Promise<ConnectorMcpCallToolResult> {
     const toolName = params.name.trim();
     if (!toolName) {
@@ -146,6 +166,13 @@ export class ConnectorMcpService {
     const toolArgs = params.arguments ?? {};
 
     const ctx = await this.resolveContext(profileId);
+    const channel: ConnectorMcpChannel = obsContext?.channel ?? 'connector_debug';
+    const channelLabel = CHANNEL_LABEL_MAP[channel];
+    const sourceTag =
+      channel === 'connector_chat'
+        ? `${channelLabel}·${CONNECTOR_TOKEN_SOURCE_LABEL}`
+        : CONNECTOR_TOKEN_SOURCE_LABEL;
+
     const result = await this.mcpClient.callTool({
       endpoint: ctx.endpoint,
       token: ctx.accessToken,
@@ -176,11 +203,13 @@ export class ConnectorMcpService {
     this.observability.record({
       type: 'mcp',
       summary: result.ok
-        ? `MCP 工具调用成功：${toolName}（HTTP ${result.httpStatus ?? 200}，${result.durationMs}ms，来源=${CONNECTOR_TOKEN_SOURCE_LABEL}${ctx.tokenRefreshed ? '，已自动刷新' : ''}）`
-        : `MCP 工具调用失败：${toolName}（HTTP ${result.httpStatus ?? 'N/A'}${errorCode ? `，${errorCode}` : ''}，来源=${CONNECTOR_TOKEN_SOURCE_LABEL}）`,
-      correlationId: ctx.profileId,
+        ? `MCP 工具调用成功：${toolName}（HTTP ${result.httpStatus ?? 200}，${result.durationMs}ms，来源=${sourceTag}${ctx.tokenRefreshed ? '，已自动刷新' : ''}）`
+        : `MCP 工具调用失败：${toolName}（HTTP ${result.httpStatus ?? 'N/A'}${errorCode ? `，${errorCode}` : ''}，来源=${sourceTag}）`,
+      correlationId: obsContext?.correlationId ?? ctx.profileId,
       payload: {
         operation: 'tools/call',
+        channel,
+        channelLabel,
         source: CONNECTOR_TOKEN_SOURCE,
         sourceLabel: CONNECTOR_TOKEN_SOURCE_LABEL,
         tokenSource: CONNECTOR_TOKEN_SOURCE,

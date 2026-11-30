@@ -1,4 +1,5 @@
 import { z, ZodError } from 'zod';
+import type { ConnectorChatService } from '../../connector/chatService.js';
 import type { ConnectorMcpService } from '../../connector/mcpService.js';
 import type { ConnectorOAuthService } from '../../connector/oauthService.js';
 import { HttpError, readJsonBody, sendHtml, sendJson } from '../httpUtils.js';
@@ -19,6 +20,10 @@ const mcpCallToolBodySchema = z.object({
   arguments: z.record(z.string(), z.unknown()).optional().default({}),
 });
 
+const chatSendMessageBodySchema = z.object({
+  message: z.string().trim().min(1, '对话消息不能为空'),
+});
+
 function rethrowValidation(error: unknown): never {
   if (error instanceof ZodError) {
     const first = error.issues[0];
@@ -35,6 +40,7 @@ export function registerConnectorRoutes(
   router: Router,
   connectorOAuth: ConnectorOAuthService,
   connectorMcp: ConnectorMcpService,
+  connectorChat: ConnectorChatService,
 ): void {
   router.get('/api/connector/status', ({ res, url }) => {
     const profileId = url.searchParams.get('profileId') || undefined;
@@ -127,6 +133,29 @@ export function registerConnectorRoutes(
     }
     const result = await connectorMcp.callTool(parsed, profileId);
     sendJson(res, 200, result);
+  });
+
+  router.get('/api/connector/chat/history', ({ res, url }) => {
+    const profileId = url.searchParams.get('profileId') || undefined;
+    sendJson(res, 200, connectorChat.getHistory(profileId));
+  });
+
+  router.post('/api/connector/chat/messages', async ({ req, res, url }) => {
+    const profileId = url.searchParams.get('profileId') || undefined;
+    const raw = await readJsonBody(req);
+    let parsed: z.output<typeof chatSendMessageBodySchema>;
+    try {
+      parsed = chatSendMessageBodySchema.parse(raw);
+    } catch (error) {
+      rethrowValidation(error);
+    }
+    const result = await connectorChat.sendMessage(parsed.message, profileId);
+    sendJson(res, 200, result);
+  });
+
+  router.delete('/api/connector/chat/history', ({ res, url }) => {
+    const profileId = url.searchParams.get('profileId') || undefined;
+    sendJson(res, 200, connectorChat.clearHistory(profileId));
   });
 
   router.get('/oauth/callback', async ({ res, url }) => {

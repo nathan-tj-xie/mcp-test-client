@@ -5,10 +5,10 @@ import { api, requestJson } from '../api.js';
  * 子视图划分：
  * - oauth：来源客户端参数、OAuth 2.1 + S256 PKCE 授权、JWT 解码与令牌生命周期调试
  * - mcp-debug：原始 MCP 工具调试与外部补授权重试
- * （预留后续扩展「网页对话」子视图）
+ * - web-chat：复用 OpenAI 兼容模型与连接器用户身份令牌的网页对话测试
  */
 export function createConnectorTab(container, ctx) {
-  let activeSubTab = 'oauth'; // 'oauth' | 'mcp-debug'
+  let activeSubTab = 'oauth'; // 'oauth' | 'mcp-debug' | 'web-chat'
   let status = null;
   let lastStartResult = null;
   let lastExchange = null;
@@ -30,6 +30,13 @@ export function createConnectorTab(container, ctx) {
   let argsValidationError = null;
   const toolArgsDraftByName = new Map();
 
+  // 网页对话状态（独立于 IM 会话内存历史）
+  let chatHistory = null;
+  let chatInputDraft = '';
+  let chatPendingUserText = null;
+  let chatLastError = null;
+  let shouldScrollChatToBottom = false;
+
   async function fetchStatus(silent = false) {
     const profile = ctx.getActiveProfile();
     if (!profile) {
@@ -43,7 +50,7 @@ export function createConnectorTab(container, ctx) {
       );
       status = data;
       loadedProfileId = profile.id;
-      if (isEditingMcpInput()) {
+      if (isEditingConnectorInput()) {
         updateCountdownInPlace();
         return;
       }
@@ -55,14 +62,35 @@ export function createConnectorTab(container, ctx) {
     }
   }
 
-  function isEditingMcpInput() {
-    if (activeSubTab !== 'mcp-debug') return false;
+  async function fetchChatHistory(silent = false) {
+    const profile = ctx.getActiveProfile();
+    if (!profile) {
+      chatHistory = null;
+      return;
+    }
+    try {
+      const data = await api.connectorGetChatHistory(profile.id);
+      chatHistory = data;
+      if (!isEditingConnectorInput()) {
+        renderView();
+      }
+    } catch (err) {
+      if (!silent) {
+        ctx.toast(`获取连接器网页对话历史失败：${err.message}`, true);
+      }
+    }
+  }
+
+  function isEditingConnectorInput() {
     const activeEl = document.activeElement;
-    return Boolean(
-      activeEl &&
-        container.contains(activeEl) &&
-        (activeEl.id === 'connector-mcp-args' || activeEl.id === 'connector-mcp-filter'),
-    );
+    if (!activeEl || !container.contains(activeEl)) return false;
+    if (activeSubTab === 'mcp-debug') {
+      return activeEl.id === 'connector-mcp-args' || activeEl.id === 'connector-mcp-filter';
+    }
+    if (activeSubTab === 'web-chat') {
+      return activeEl.id === 'connector-chat-input';
+    }
+    return false;
   }
 
   function computeRemainingSeconds() {
@@ -191,6 +219,14 @@ export function createConnectorTab(container, ctx) {
     return toolArgsDraftByName.get(tool.name);
   }
 
+  function resetChatUiState() {
+    chatHistory = null;
+    chatInputDraft = '';
+    chatPendingUserText = null;
+    chatLastError = null;
+    shouldScrollChatToBottom = false;
+  }
+
   function render() {
     const profile = ctx.getActiveProfile();
     if (!profile) {
@@ -203,9 +239,11 @@ export function createConnectorTab(container, ctx) {
       lastExchangeLabel = '';
       autoRefreshTriggeredForToken = null;
       resetMcpDebugState();
+      resetChatUiState();
     }
     renderView();
     void fetchStatus(true);
+    void fetchChatHistory(true);
   }
 
   function renderView() {
@@ -294,7 +332,7 @@ export function createConnectorTab(container, ctx) {
                 }
               </div>
               <p class="connector-hero-meta">
-                当前激活方案「${escapeHtml(profile.name)}」 · 模拟来源客户端通过连接器完成 OAuth 2.1 授权、用户身份令牌管理与原始 MCP 工具调试
+                当前激活方案「${escapeHtml(profile.name)}」 · 模拟来源客户端通过连接器完成 OAuth 2.1 授权、用户身份令牌管理、原始 MCP 工具调试与网页模型对话
               </p>
             </div>
             <div class="connector-hero-actions">
@@ -339,6 +377,16 @@ export function createConnectorTab(container, ctx) {
             原始 MCP 工具调试
             ${mcpTools.length > 0 ? `<span class="connector-subtab-count">${mcpTools.length}</span>` : ''}
           </button>
+          <button
+            type="button"
+            role="tab"
+            class="connector-subtab ${activeSubTab === 'web-chat' ? 'is-active' : ''}"
+            aria-selected="${activeSubTab === 'web-chat' ? 'true' : 'false'}"
+            data-connector-subtab="web-chat"
+          >
+            网页对话
+            ${chatHistory?.turnCount > 0 ? `<span class="connector-subtab-count">${chatHistory.turnCount}</span>` : ''}
+          </button>
         </nav>
 
         ${
@@ -358,24 +406,43 @@ export function createConnectorTab(container, ctx) {
                 lastExchange,
                 lastExchangeLabel,
               })
-            : renderMcpDebugSection({
-                tokenState,
-                effectiveMcpEndpoint,
-                busyAction,
-                mcpTools,
-                selectedToolName,
-                toolFilter,
-                lastListResult,
-                lastCallResult,
-                lastCallRequest,
-                argsValidationError,
-                ensureToolDraft,
-              })
+            : activeSubTab === 'mcp-debug'
+              ? renderMcpDebugSection({
+                  tokenState,
+                  effectiveMcpEndpoint,
+                  busyAction,
+                  mcpTools,
+                  selectedToolName,
+                  toolFilter,
+                  lastListResult,
+                  lastCallResult,
+                  lastCallRequest,
+                  argsValidationError,
+                  ensureToolDraft,
+                })
+              : renderWebChatSection({
+                  profile,
+                  tokenState,
+                  effectiveMcpEndpoint,
+                  busyAction,
+                  chatHistory,
+                  chatInputDraft,
+                  chatPendingUserText,
+                  chatLastError,
+                })
         }
       </div>
     `;
 
     bindEvents(profile, tokenState);
+
+    if (activeSubTab === 'web-chat' && shouldScrollChatToBottom) {
+      shouldScrollChatToBottom = false;
+      const transcriptEl = container.querySelector('#connector-chat-transcript');
+      if (transcriptEl) {
+        transcriptEl.scrollTop = transcriptEl.scrollHeight;
+      }
+    }
   }
 
   async function executeStartOAuth(profile) {
@@ -501,12 +568,80 @@ export function createConnectorTab(container, ctx) {
     }
   }
 
+  async function executeSendChatMessage(profile, rawText) {
+    const text = String(rawText ?? '').trim();
+    if (!text) {
+      ctx.toast('请输入要发送的对话内容', true);
+      return;
+    }
+    busyAction = 'chat-send';
+    chatPendingUserText = text;
+    chatLastError = null;
+    chatInputDraft = '';
+    shouldScrollChatToBottom = true;
+    renderView();
+    try {
+      const res = await api.connectorSendChatMessage(text, profile.id);
+      if (res.history) {
+        chatHistory = res.history;
+      }
+      if (res.tokenRefreshed) {
+        autoRefreshTriggeredForToken = null;
+        await ctx.reloadConfig();
+        await fetchStatus(true);
+      }
+      if (res.isUnauthorized) {
+        ctx.toast('连接器用户身份令牌无效或已过期（HTTP 401），请刷新令牌或重新授权', true);
+      } else if (Array.isArray(res.authLinks) && res.authLinks.length > 0) {
+        ctx.toast('本轮工具调用需要用户补授权，请点击对话内的授权链接完成确认', true);
+      } else if (res.status === 'max_rounds_exceeded') {
+        ctx.toast('已达到单次提问最大 8 轮工具调用上限', true);
+      } else if (!res.ok) {
+        ctx.toast(`本轮对话未完成：${res.errorCode || '请查看消息提示'}`, true);
+      }
+      shouldScrollChatToBottom = true;
+    } catch (err) {
+      const errCode = err?.payload?.error?.code || 'CHAT_REQUEST_FAILED';
+      chatLastError = {
+        code: errCode,
+        message: err instanceof Error ? err.message : String(err),
+      };
+      // 发送失败时恢复草稿，避免用户输入丢失
+      chatInputDraft = text;
+      ctx.toast(`发送对话失败：${chatLastError.message}`, true);
+    } finally {
+      chatPendingUserText = null;
+      busyAction = null;
+      renderView();
+    }
+  }
+
+  async function executeClearChat(profile) {
+    busyAction = 'chat-clear';
+    renderView();
+    try {
+      const res = await api.connectorClearChatHistory(profile.id);
+      chatHistory = res.history;
+      chatLastError = null;
+      ctx.toast('已清空连接器网页对话历史（不影响测试智能体 IM 会话）');
+    } catch (err) {
+      ctx.toast(`清空对话失败：${err.message}`, true);
+    } finally {
+      busyAction = null;
+      renderView();
+    }
+  }
+
   function bindEvents(profile, tokenState) {
     container.querySelectorAll('[data-connector-subtab]').forEach((tabBtn) => {
       tabBtn.addEventListener('click', () => {
         const nextTab = tabBtn.dataset.connectorSubtab;
         if (nextTab && nextTab !== activeSubTab) {
           activeSubTab = nextTab;
+          if (nextTab === 'web-chat') {
+            shouldScrollChatToBottom = true;
+            void fetchChatHistory(true);
+          }
           renderView();
         }
       });
@@ -624,6 +759,46 @@ export function createConnectorTab(container, ctx) {
         }
         void executeMcpCallTool(profile, selectedToolName, parsed.value);
       }
+    });
+
+    // 网页对话输入框与快捷发送
+    const chatInput = container.querySelector('#connector-chat-input');
+    chatInput?.addEventListener('input', () => {
+      chatInputDraft = chatInput.value;
+    });
+    chatInput?.addEventListener('keydown', (event) => {
+      if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && !busyAction) {
+        event.preventDefault();
+        void executeSendChatMessage(profile, chatInput.value);
+      }
+    });
+
+    container.querySelectorAll('[data-chat-prompt]').forEach((promptBtn) => {
+      promptBtn.addEventListener('click', () => {
+        const promptText = promptBtn.dataset.chatPrompt || '';
+        if (!promptText || busyAction) return;
+        void executeSendChatMessage(profile, promptText);
+      });
+    });
+
+    container.querySelectorAll('[data-chat-copy-url]').forEach((copyBtn) => {
+      copyBtn.addEventListener('click', async () => {
+        const url = copyBtn.dataset.chatCopyUrl || '';
+        if (!url) return;
+        await copyText(url);
+        ctx.toast('已复制授权链接');
+      });
+    });
+
+    container.querySelectorAll('[data-chat-retry-prompt]').forEach((retryBtn) => {
+      retryBtn.addEventListener('click', () => {
+        const originalPrompt = retryBtn.dataset.chatRetryPrompt || '';
+        if (busyAction) return;
+        const followUp = originalPrompt
+          ? `我已在轻推网页完成授权，请重新帮我处理：${originalPrompt}`
+          : '我已在轻推网页完成授权，请重新重试刚才的操作。';
+        void executeSendChatMessage(profile, followUp);
+      });
     });
 
     container.querySelectorAll('[data-connector-action]').forEach((btn) => {
@@ -861,6 +1036,24 @@ export function createConnectorTab(container, ctx) {
         if (action === 'mcp-copy-result-raw' && lastCallResult) {
           await copyText(JSON.stringify(lastCallResult.raw ?? lastCallResult, null, 2));
           ctx.toast('已复制原始返回 JSON');
+          return;
+        }
+
+        if (action === 'chat-send') {
+          const inputEl = container.querySelector('#connector-chat-input');
+          const text = inputEl ? inputEl.value : chatInputDraft;
+          await executeSendChatMessage(profile, text);
+          return;
+        }
+
+        if (action === 'chat-clear') {
+          await executeClearChat(profile);
+          return;
+        }
+
+        if (action === 'chat-dismiss-error') {
+          chatLastError = null;
+          renderView();
         }
       });
     });
@@ -1616,6 +1809,418 @@ function renderCallResultPanel({ result, lastCallRequest, tokenState, busyAction
         <pre class="mcp-code-box">${escapeHtml(JSON.stringify(result.raw ?? result, null, 2))}</pre>
       </div>
     </div>
+  `;
+}
+
+function renderWebChatSection({
+  profile,
+  tokenState,
+  effectiveMcpEndpoint,
+  busyAction,
+  chatHistory,
+  chatInputDraft,
+  chatPendingUserText,
+  chatLastError,
+}) {
+  const messages = Array.isArray(chatHistory?.messages) ? chatHistory.messages : [];
+  const turnCount = chatHistory?.turnCount ?? 0;
+  const maxTurns = chatHistory?.maxTurns ?? 20;
+  const llmModel = profile.llm?.model?.trim() || '';
+  const llmBaseUrl = profile.llm?.baseUrl?.trim() || '';
+  const llmConfigured = Boolean(llmModel && llmBaseUrl);
+  const canSend = Boolean(tokenState && llmConfigured && !busyAction);
+
+  // 为每条助手消息匹配同轮 user 提问原文，供「授权完成后重试上一问」复用
+  const userTextByTurnId = new Map();
+  for (const m of messages) {
+    if (m.role === 'user') {
+      userTextByTurnId.set(m.turnId, m.content);
+    }
+  }
+
+  return `
+    <section class="connector-panel connector-chat-shell">
+      <div class="connector-chat-toolbar">
+        <div class="connector-chat-meta">
+          <span class="badge ${llmConfigured ? 'badge-discovered' : 'badge-warn'}">
+            模型：${escapeHtml(llmModel || '未配置')}
+          </span>
+          <span class="badge badge-discovered">来源：连接器用户身份令牌</span>
+          <span class="badge">历史：${escapeHtml(String(turnCount))} / ${escapeHtml(String(maxTurns))} 轮</span>
+          <span class="field-hint">独立于测试智能体 IM 会话内存</span>
+        </div>
+        <div class="editor-actions">
+          <button
+            type="button"
+            class="btn btn-sm btn-danger"
+            data-connector-action="chat-clear"
+            ${busyAction || messages.length === 0 ? 'disabled' : ''}
+          >
+            ${busyAction === 'chat-clear' ? '清空中...' : '清空对话'}
+          </button>
+        </div>
+      </div>
+
+      ${
+        !tokenState
+          ? `
+            <div class="mcp-banner is-warn" role="alert">
+              <div class="mcp-banner-title">
+                <span>尚未完成连接器 OAuth 授权，暂无连接器用户身份令牌</span>
+                <span class="badge badge-warn">未授权</span>
+              </div>
+              <div>网页对话需要使用当前方案的连接器用户身份令牌连接轻推 MCP Server。请先发起连接器授权完成扫码与确认，或前往「OAuth 与令牌管理」检查来源客户端配置。</div>
+              <div class="mcp-banner-actions">
+                <button type="button" class="btn btn-sm btn-primary" data-connector-action="start-oauth" ${busyAction ? 'disabled' : ''}>
+                  发起连接器授权
+                </button>
+                <button type="button" class="btn btn-sm" data-connector-action="switch-to-oauth">
+                  前往 OAuth 与令牌管理
+                </button>
+              </div>
+            </div>
+          `
+          : ''
+      }
+
+      ${
+        !llmConfigured
+          ? `
+            <div class="mcp-banner is-warn" role="alert">
+              <div class="mcp-banner-title">
+                <span>尚未配置 OpenAI 兼容模型参数</span>
+                <span class="badge badge-warn">需配置模型</span>
+              </div>
+              <div>连接器网页对话与测试智能体共用同一套 OpenAI 兼容模型配置。请前往「全局配置与环境预设」填写 <code>baseUrl</code> 与 <code>model</code>。</div>
+            </div>
+          `
+          : ''
+      }
+
+      ${
+        chatLastError
+          ? `
+            <div class="mcp-banner is-danger" role="alert">
+              <div class="mcp-banner-title">
+                <span>本轮发送未能执行（${escapeHtml(chatLastError.code)}）</span>
+              </div>
+              <div>${escapeHtml(chatLastError.message)}</div>
+              <div class="mcp-banner-actions">
+                ${
+                  chatLastError.code === 'MISSING_CONNECTOR_TOKEN'
+                    ? `
+                      <button type="button" class="btn btn-sm btn-primary" data-connector-action="start-oauth" ${busyAction ? 'disabled' : ''}>
+                        发起连接器授权
+                      </button>
+                    `
+                    : ''
+                }
+                <button type="button" class="btn btn-sm" data-connector-action="chat-dismiss-error">
+                  收起提示
+                </button>
+              </div>
+            </div>
+          `
+          : ''
+      }
+
+      <div id="connector-chat-transcript" class="connector-chat-transcript" aria-live="polite">
+        ${
+          messages.length === 0 && !chatPendingUserText
+            ? `
+              <div class="connector-chat-empty">
+                <h4>使用连接器用户身份令牌开始网页对话</h4>
+                <p>
+                  每轮对话自动拉取轻推 MCP Server（<code>${escapeHtml(effectiveMcpEndpoint || '未配置')}</code>）的工具定义并执行最多 8 轮 OpenAI 工具调用循环；触发缺授权（<code>USER_NOT_AUTHORIZED</code>）时将直接在气泡内呈现可点击授权链接。
+                </p>
+                ${
+                  canSend
+                    ? `
+                      <div class="connector-chat-prompts">
+                        <button type="button" class="btn btn-sm" data-chat-prompt="请先介绍一下你当前可用的轻推 MCP 工具能力。">
+                          试一试：列出可用 MCP 工具能力
+                        </button>
+                        <button type="button" class="btn btn-sm" data-chat-prompt="帮我查询今天的日程安排。">
+                          试一试：查询今日日程
+                        </button>
+                        <button type="button" class="btn btn-sm" data-chat-prompt="帮我查询我的待办审批单。">
+                          试一试：查询待办审批（验证补授权）
+                        </button>
+                      </div>
+                    `
+                    : ''
+                }
+              </div>
+            `
+            : `
+              ${messages
+                .map((msg) =>
+                  renderChatMessageBubble({
+                    msg,
+                    originalUserText: userTextByTurnId.get(msg.turnId) || '',
+                    tokenState,
+                    busyAction,
+                  }),
+                )
+                .join('')}
+              ${
+                chatPendingUserText
+                  ? `
+                    <article class="chat-msg chat-msg-user">
+                      <div class="chat-msg-head">
+                        <span>你</span>
+                        <span>刚刚</span>
+                      </div>
+                      <div class="chat-msg-body">${escapeHtml(chatPendingUserText)}</div>
+                    </article>
+                    <article class="chat-msg chat-msg-assistant is-pending">
+                      <div class="chat-msg-head">
+                        <span>模型助手 · ${escapeHtml(llmModel || 'OpenAI')}</span>
+                        <span class="status-pill is-warn">执行中</span>
+                      </div>
+                      <div class="chat-msg-body chat-pending-note">正在拉取 MCP 工具并与大模型执行工具调用循环，可同步查看右侧实时观测面板...</div>
+                    </article>
+                  `
+                  : ''
+              }
+            `
+        }
+      </div>
+
+      <div class="connector-chat-composer">
+        <textarea
+          id="connector-chat-input"
+          class="connector-chat-input"
+          rows="3"
+          placeholder="${
+            !tokenState
+              ? '请先完成连接器 OAuth 授权后再发起网页对话...'
+              : !llmConfigured
+                ? '请先在全局配置中填写 OpenAI 兼容模型地址与模型名称...'
+                : '输入问题，测试外部智能体通过连接器用户身份令牌调用轻推 MCP（Cmd / Ctrl + Enter 发送）...'
+          }"
+          ${busyAction === 'chat-send' ? 'disabled' : ''}
+        >${escapeHtml(chatInputDraft)}</textarea>
+        <div class="connector-chat-composer-bar">
+          <span class="field-hint">快捷键：Cmd / Ctrl + Enter 发送 · 全部模型请求与 MCP 工具调用同步写入实时观测面板</span>
+          <button
+            type="button"
+            class="btn btn-primary"
+            data-connector-action="chat-send"
+            ${canSend ? '' : 'disabled'}
+          >
+            ${busyAction === 'chat-send' ? '对话处理中...' : '发送消息'}
+          </button>
+        </div>
+      </div>
+    </section>
+  `;
+}
+
+function renderChatMessageBubble({ msg, originalUserText, tokenState, busyAction }) {
+  if (msg.role === 'user') {
+    return `
+      <article class="chat-msg chat-msg-user">
+        <div class="chat-msg-head">
+          <span>你</span>
+          <span>${escapeHtml(formatIso(msg.createdAt))}</span>
+        </div>
+        <div class="chat-msg-body">${escapeHtml(msg.content)}</div>
+      </article>
+    `;
+  }
+
+  const toolCalls = Array.isArray(msg.toolCalls) ? msg.toolCalls : [];
+  const authLinks = Array.isArray(msg.authLinks) ? msg.authLinks : [];
+  const stateClass = msg.isUnauthorized || msg.status === 'error'
+    ? 'is-error'
+    : authLinks.length > 0 || msg.status === 'max_rounds_exceeded'
+      ? 'is-auth-required'
+      : 'is-normal';
+
+  return `
+    <article class="chat-msg chat-msg-assistant ${stateClass}">
+      <div class="chat-msg-head">
+        <div class="chat-msg-head-left">
+          <span>模型助手</span>
+          ${msg.model ? `<span class="badge">${escapeHtml(msg.model)}</span>` : ''}
+          ${msg.roundsUsed ? `<span class="badge">${escapeHtml(String(msg.roundsUsed))} 轮</span>` : ''}
+          ${toolCalls.length > 0 ? `<span class="badge badge-discovered">${escapeHtml(String(toolCalls.length))} 次 MCP 调用</span>` : ''}
+          ${msg.tokenRefreshed ? '<span class="badge badge-discovered">已自动刷新令牌</span>' : ''}
+          ${msg.isUnauthorized ? '<span class="badge badge-danger">HTTP 401</span>' : ''}
+        </div>
+        <span class="chat-msg-time">${escapeHtml(formatIso(msg.createdAt))}</span>
+      </div>
+
+      ${toolCalls.length > 0 ? renderChatToolCallsDrawer(toolCalls) : ''}
+
+      ${
+        authLinks.length > 0
+          ? authLinks
+              .map(
+                (item) => `
+                  <div class="mcp-auth-callout chat-auth-callout" role="region" aria-label="外部补授权链接">
+                    <div class="mcp-auth-callout-head">
+                      <span class="mcp-auth-callout-title">
+                        需要完成外部补授权（USER_NOT_AUTHORIZED） · <code>${escapeHtml(item.toolName)}</code>
+                      </span>
+                      ${
+                        item.firstAuth === true
+                          ? '<span class="badge badge-warn">首次授权</span>'
+                          : item.firstAuth === false
+                            ? '<span class="badge badge-warn">增量补授权</span>'
+                            : ''
+                      }
+                    </div>
+                    <p class="mcp-auth-message">${escapeHtml(item.authMessage)}</p>
+                    ${
+                      Array.isArray(item.missingPermissions) && item.missingPermissions.length > 0
+                        ? `
+                          <div class="mcp-auth-perms">
+                            <span>缺少权限点：</span>
+                            ${item.missingPermissions
+                              .map((perm) => `<span class="badge badge-warn">${escapeHtml(perm)}</span>`)
+                              .join('')}
+                          </div>
+                        `
+                        : ''
+                    }
+                    ${
+                      item.authUrl
+                        ? `<p class="mcp-auth-link-preview">${escapeHtml(item.authUrl)}</p>`
+                        : ''
+                    }
+                    <div class="mcp-auth-actions">
+                      ${
+                        item.authUrl
+                          ? `
+                            <a
+                              class="btn btn-sm btn-primary"
+                              href="${escapeAttr(item.authUrl)}"
+                              target="_blank"
+                              rel="noopener noreferrer"
+                            >
+                              打开授权链接
+                            </a>
+                            <button
+                              type="button"
+                              class="btn btn-sm"
+                              data-chat-copy-url="${escapeAttr(item.authUrl)}"
+                            >
+                              复制授权链接
+                            </button>
+                          `
+                          : ''
+                      }
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        data-chat-retry-prompt="${escapeAttr(originalUserText)}"
+                        ${busyAction ? 'disabled' : ''}
+                      >
+                        授权完成后继续重试
+                      </button>
+                    </div>
+                  </div>
+                `,
+              )
+              .join('')
+          : ''
+      }
+
+      ${
+        msg.isUnauthorized
+          ? `
+            <div class="mcp-banner is-danger chat-inline-banner" role="alert">
+              <div class="mcp-banner-title">HTTP 401：连接器用户身份令牌无效或已过期</div>
+              ${msg.hint ? `<div>${escapeHtml(msg.hint)}</div>` : ''}
+              ${
+                msg.wwwAuthenticate
+                  ? `<div class="field-hint" style="color: inherit;">WWW-Authenticate: <code>${escapeHtml(msg.wwwAuthenticate)}</code></div>`
+                  : ''
+              }
+              <div class="mcp-banner-actions">
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  data-connector-action="refresh-token"
+                  ${busyAction || !tokenState?.refreshToken ? 'disabled' : ''}
+                >
+                  刷新令牌（Refresh）
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-sm btn-primary"
+                  data-connector-action="start-oauth"
+                  ${busyAction ? 'disabled' : ''}
+                >
+                  重新发起连接器授权
+                </button>
+              </div>
+            </div>
+          `
+          : ''
+      }
+
+      <div class="chat-msg-body">${escapeHtml(msg.content)}</div>
+    </article>
+  `;
+}
+
+function renderChatToolCallsDrawer(toolCalls) {
+  const errCount = toolCalls.filter((t) => t.isError || !t.ok).length;
+  const authCount = toolCalls.filter((t) => t.errorCode === 'USER_NOT_AUTHORIZED').length;
+  const summarySuffix =
+    authCount > 0
+      ? ` · ${authCount} 项需外部补授权`
+      : errCount > 0
+        ? ` · ${errCount} 次返回错误`
+        : ' · 全部成功';
+
+  return `
+    <details class="chat-tools-drawer">
+      <summary>
+        <span>展开本轮 MCP 工具调用明细（${escapeHtml(String(toolCalls.length))} 次${escapeHtml(summarySuffix)}）</span>
+      </summary>
+      <div class="chat-tool-list">
+        ${toolCalls
+          .map((call) => {
+            const statusBadge = call.ok
+              ? '<span class="badge badge-active">成功</span>'
+              : call.errorCode
+                ? `<span class="badge badge-danger">${escapeHtml(call.errorCode)}</span>`
+                : '<span class="badge badge-warn">失败</span>';
+            const prettyArgs = JSON.stringify(call.arguments ?? {}, null, 2);
+            const prettyResult = tryPrettyJson(call.contentText || call.errorMessage || '');
+            return `
+              <div class="chat-tool-card">
+                <div class="chat-tool-card-head">
+                  <div class="chat-tool-card-title">
+                    <span class="badge">第 ${escapeHtml(String(call.round))} 轮</span>
+                    <span class="chat-tool-name">${escapeHtml(call.toolName)}</span>
+                    ${statusBadge}
+                  </div>
+                  <div class="chat-tool-card-meta">
+                    <span>HTTP ${escapeHtml(String(call.httpStatus ?? 'N/A'))}</span>
+                    <span>${escapeHtml(String(call.durationMs ?? 0))}ms</span>
+                  </div>
+                </div>
+                <div class="chat-tool-io">
+                  <div>
+                    <div class="chat-tool-io-label">入参（arguments）</div>
+                    <pre class="chat-tool-code">${escapeHtml(prettyArgs)}</pre>
+                  </div>
+                  <div>
+                    <div class="chat-tool-io-label">执行结果${call.errorCode ? `（${escapeHtml(call.errorCode)}）` : ''}</div>
+                    <pre class="chat-tool-code">${escapeHtml(prettyResult || '（空）')}</pre>
+                  </div>
+                </div>
+              </div>
+            `;
+          })
+          .join('')}
+      </div>
+    </details>
   `;
 }
 

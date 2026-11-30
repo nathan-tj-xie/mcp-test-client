@@ -174,5 +174,95 @@ export interface ConnectorMcpCallToolResult {
   raw: unknown;
 }
 
+export type ConnectorMcpChannel = 'connector_debug' | 'connector_chat';
 
+export interface ConnectorMcpObservabilityContext {
+  channel?: ConnectorMcpChannel;
+  correlationId?: string;
+}
+
+export interface ConnectorChatToolCallDetail {
+  round: number;
+  toolCallId: string;
+  toolName: string;
+  arguments: Record<string, unknown>;
+  rawArguments: string;
+  ok: boolean;
+  isError: boolean;
+  isUnauthorized: boolean;
+  httpStatus: number | null;
+  errorCode: string | null;
+  errorMessage: string | null;
+  contentText: string;
+  durationMs: number;
+  tokenRefreshed: boolean;
+  authRequired: ConnectorMcpAuthRequiredInfo | null;
+}
+
+export interface ConnectorChatAuthLink {
+  toolName: string;
+  authUrl: string;
+  authMessage: string;
+  missingPermissions: string[];
+  firstAuth: boolean | null;
+}
+
+export type ConnectorChatTurnStatus =
+  | 'completed'
+  | 'token_expired'
+  | 'max_rounds_exceeded'
+  | 'error';
+
+export interface ConnectorChatMessage {
+  id: string;
+  turnId: string;
+  role: 'user' | 'assistant';
+  content: string;
+  createdAt: string;
+  status?: ConnectorChatTurnStatus;
+  model?: string | null;
+  roundsUsed?: number;
+  tokenRefreshed?: boolean;
+  toolCalls?: ConnectorChatToolCallDetail[];
+  authLinks?: ConnectorChatAuthLink[];
+  errorCode?: string | null;
+  isUnauthorized?: boolean;
+  wwwAuthenticate?: string | null;
+  hint?: string | null;
+  excludeFromLlm?: boolean;
+}
+
+export interface ConnectorChatHistorySnapshot {
+  profileId: string;
+  maxTurns: number;
+  turnCount: number;
+  messages: ConnectorChatMessage[];
+}
+
+export interface ConnectorChatSendResult {
+  ok: boolean;
+  profileId: string;
+  turnId: string;
+  status: ConnectorChatTurnStatus;
+  replyText: string;
+  model: string;
+  roundsUsed: number;
+  tokenRefreshed: boolean;
+  toolCount: number;
+  toolCalls: ConnectorChatToolCallDetail[];
+  authLinks: ConnectorChatAuthLink[];
+  isUnauthorized: boolean;
+  errorCode: string | null;
+  wwwAuthenticate: string | null;
+  hint: string | null;
+  userMessage: ConnectorChatMessage;
+  assistantMessage: ConnectorChatMessage;
+  history: ConnectorChatHistorySnapshot;
+}
+
+export interface ConnectorChatClearResult {
+  profileId: string;
+  clearedTurns: number;
+  history: ConnectorChatHistorySnapshot;
+}
 

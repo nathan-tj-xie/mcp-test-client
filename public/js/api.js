@@ -139,4 +139,21 @@ export const api = {
       body: JSON.stringify(payload),
     });
   },
+  connectorGetChatHistory(profileId) {
+    const qs = profileId ? `?profileId=${encodeURIComponent(profileId)}` : '';
+    return requestJson(`/api/connector/chat/history${qs}`);
+  },
+  connectorSendChatMessage(message, profileId) {
+    const qs = profileId ? `?profileId=${encodeURIComponent(profileId)}` : '';
+    return requestJson(`/api/connector/chat/messages${qs}`, {
+      method: 'POST',
+      body: JSON.stringify({ message }),
+    });
+  },
+  connectorClearChatHistory(profileId) {
+    const qs = profileId ? `?profileId=${encodeURIComponent(profileId)}` : '';
+    return requestJson(`/api/connector/chat/history${qs}`, {
+      method: 'DELETE',
+    });
+  },
 };

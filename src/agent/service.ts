@@ -34,6 +34,12 @@ import {
   type PendingAuthToolItem,
 } from './pendingAuth.js';
 import { AgentSessionManager, type AgentSessionSummary } from './sessions.js';
+import {
+  checkSingleChatStreamEligibility,
+  DEFAULT_TIMER_SCHEDULER,
+  QingtuiStreamSender,
+  type TimerScheduler,
+} from './streamSender.js';
 import { VisibilityWhitelistManager, type WhitelistSnapshot } from './whitelist.js';
 
 export type McpTokenSource = 'im_user_token' | 'app_client_credentials';
@@ -83,6 +89,7 @@ export interface AgentServiceOptions {
   mcpClient?: QingtuiMcpClient;
   appTokenManager?: AppTokenManager;
   now?: () => number;
+  timers?: TimerScheduler;
 }
 
 interface StoredInboundUserToken {
@@ -117,6 +124,8 @@ export class AgentService {
   private readonly pendingAuth: PendingAuthManager;
   private readonly whitelist: VisibilityWhitelistManager;
   private readonly now: () => number;
+  private readonly timers: TimerScheduler;
+  private readonly activeStreamSenders = new Set<QingtuiStreamSender>();
   private readonly unsubscribes: Unsubscribe[] = [];
 
   private connectedProfileId: string | null = null;
@@ -130,6 +139,7 @@ export class AgentService {
     this.observability = options.observability;
     this.socketAdapter = options.socketAdapter;
     this.now = options.now ?? (() => Date.now());
+    this.timers = options.timers ?? DEFAULT_TIMER_SCHEDULER;
     this.llmClient = options.llmClient ?? new OpenAiCompatibleClient({ now: this.now });
     this.mcpClient = options.mcpClient ?? new QingtuiMcpClient({ now: this.now });
     this.appTokenManager =
@@ -259,7 +269,7 @@ export class AgentService {
 
     this.observability.record({
       type: 'system',
-      summary: `已更新测试智能体运行设置（身份模式：${formatIdentityMode(updated.agentSettings.identityMode)}，白名单过滤：${updated.agentSettings.whitelistEnabled ? '开启' : '关闭'}）`,
+      summary: `已更新测试智能体运行设置（身份模式：${formatIdentityMode(updated.agentSettings.identityMode)}，单聊流式回复：${updated.agentSettings.streamingEnabled ? '开启' : '关闭'}，白名单过滤：${updated.agentSettings.whitelistEnabled ? '开启' : '关闭'}）`,
       correlationId: updated.id,
       payload: updated.agentSettings,
     });
@@ -436,6 +446,10 @@ export class AgentService {
     this.connectedAt = null;
     this.pendingAuth.clearAll();
     this.whitelist.reset();
+    for (const sender of this.activeStreamSenders) {
+      sender.dispose();
+    }
+    this.activeStreamSenders.clear();
     while (this.unsubscribes.length > 0) {
       const unsubscribe = this.unsubscribes.pop();
       unsubscribe?.();
@@ -752,22 +766,58 @@ export class AgentService {
     const maxRounds = Math.max(1, DEFAULT_MAX_TOOL_ROUNDS - roundsAlreadyUsed);
     const suspendedTools: PendingAuthToolItem[] = [];
 
+    const streamEligibility = checkSingleChatStreamEligibility(
+      profile.agentSettings.streamingEnabled,
+      target,
+    );
+    const streamSender =
+      streamEligibility.eligible && target.msgId && target.accountId
+        ? new QingtuiStreamSender({
+            socketAdapter: this.socketAdapter,
+            observability: this.observability,
+            questionMsgId: target.msgId,
+            senderAccountId: target.accountId,
+            toUser: target.openId ?? undefined,
+            correlationId: target.correlationId,
+            timers: this.timers,
+          })
+        : null;
+
+    if (streamSender) {
+      this.activeStreamSenders.add(streamSender);
+    }
+
     try {
+      // 无可用 MCP 工具时首轮即为最终回复阶段，预先创建占位符以保障首字等待期间 15s 保活生效；
+      // 存在 MCP 工具时，推迟到模型输出首个文本 delta 时再懒创建占位符，避免工具调用轮产生空占位。
+      if (streamSender && openAiTools.length === 0) {
+        await streamSender.start();
+      }
+
       const loopResult = await runToolCallingLoop({
         llmClient: this.llmClient,
         llmConfig: profile.llm,
         initialMessages,
         tools: openAiTools,
         maxRounds,
+        customCompletion: streamSender
+          ? (request) =>
+              this.llmClient.createChatCompletionStream(request, {
+                onDelta: async (delta) => {
+                  await streamSender.pushDelta(delta);
+                },
+              })
+          : undefined,
         onLlmRequest: ({ round, messages: reqMessages, tools }) => {
           const totalRound = roundsAlreadyUsed + round;
           this.observability.record({
             type: 'llm',
-            summary: `请求大模型 ${profile.llm.model}（第 ${totalRound} 轮${resumedFromPendingAuth ? '·补授权续答' : ''}，会话 ${sessionKey}，消息数 ${reqMessages.length}${tools.length > 0 ? `，工具数 ${tools.length}` : ''}）`,
+            summary: `请求大模型 ${profile.llm.model}（第 ${totalRound} 轮${resumedFromPendingAuth ? '·补授权续答' : ''}，会话 ${sessionKey}，消息数 ${reqMessages.length}${tools.length > 0 ? `，工具数 ${tools.length}` : ''}${streamSender ? '，流式' : ''}）`,
             correlationId: target.correlationId,
             payload: {
               phase: 'request',
               round: totalRound,
+              stream: Boolean(streamSender),
               resumedFromPendingAuth,
               sessionKey,
               baseUrl: profile.llm.baseUrl,
@@ -987,7 +1037,20 @@ export class AgentService {
         );
       }
 
-      await sendTextReply(this.socketAdapter, this.observability, target, replyText);
+      if (streamSender && loopResult.status === 'completed') {
+        if (streamSender.isActive() && streamSender.getAccumulatedText().length === 0) {
+          await streamSender.pushDelta(replyText);
+        }
+        const finishResult = await streamSender.finish();
+        if (finishResult.shouldFallbackToText) {
+          await sendTextReply(this.socketAdapter, this.observability, target, replyText);
+        }
+      } else {
+        if (streamSender) {
+          streamSender.dispose();
+        }
+        await sendTextReply(this.socketAdapter, this.observability, target, replyText);
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.observability.record({
@@ -1004,12 +1067,29 @@ export class AgentService {
         },
       });
 
-      await sendTextReply(
-        this.socketAdapter,
-        this.observability,
-        target,
-        `调用大模型失败：${message}`,
-      );
+      if (streamSender) {
+        const abortResult = await streamSender.abortWithError(message);
+        if (abortResult.shouldFallbackToText) {
+          await sendTextReply(
+            this.socketAdapter,
+            this.observability,
+            target,
+            `调用大模型失败：${message}`,
+          );
+        }
+      } else {
+        await sendTextReply(
+          this.socketAdapter,
+          this.observability,
+          target,
+          `调用大模型失败：${message}`,
+        );
+      }
+    } finally {
+      if (streamSender) {
+        streamSender.dispose();
+        this.activeStreamSenders.delete(streamSender);
+      }
     }
   }
 

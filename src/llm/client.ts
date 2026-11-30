@@ -1,3 +1,7 @@
+import {
+  executeStreamingChatCompletion,
+  type ChatCompletionStreamCallbacks,
+} from './stream.js';
 import type {
   ChatCompletionRequest,
   ChatCompletionResult,
@@ -158,6 +162,13 @@ export class OpenAiCompatibleClient {
         signal.removeEventListener('abort', onExternalAbort);
       }
     }
+  }
+
+  async createChatCompletionStream(
+    request: ChatCompletionRequest,
+    callbacks?: ChatCompletionStreamCallbacks,
+  ): Promise<ChatCompletionResult> {
+    return executeStreamingChatCompletion(request, callbacks, this.now);
   }
 }
 

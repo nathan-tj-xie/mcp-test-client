@@ -16,6 +16,7 @@ import type {
   SocketConnectionState,
   Unsubscribe,
 } from '../socket/adapter.js';
+import { maskTokenPreview, truncatePreview } from '../utils/format.js';
 import { SlidingEventDeduper } from './dedup.js';
 import {
   parseInboundMessage,
@@ -26,6 +27,7 @@ import { sendTextReply, type ReplyTarget } from './outbound.js';
 import {
   assembleResumedMessages,
   buildDeniedToolResultContent,
+  buildMissingReissuedTokenToolResultContent,
   extractAuthRequestId,
   matchPendingTools,
   PendingAuthManager,
@@ -74,10 +76,12 @@ export interface AgentStatusSnapshot {
 
 export class AgentValidationError extends Error {
   readonly code: string;
+  readonly userMessage: string;
 
-  constructor(message: string, code = 'AGENT_VALIDATION_ERROR') {
+  constructor(message: string, code = 'AGENT_VALIDATION_ERROR', userMessage?: string) {
     super(message);
     this.code = code;
+    this.userMessage = userMessage ?? message;
   }
 }
 
@@ -973,6 +977,10 @@ export class AgentService {
       });
 
       if (loopResult.status === 'suspended' && suspendedTools.length > 0) {
+        if (streamSender?.isActive()) {
+          await streamSender.abortWithError('suspended_pending_user_auth');
+        }
+
         const saved = this.pendingAuth.save({
           originalEventId,
           sessionKey,
@@ -1047,7 +1055,15 @@ export class AgentService {
         }
       } else {
         if (streamSender) {
-          streamSender.dispose();
+          if (streamSender.isActive()) {
+            const abortReason =
+              loopResult.status === 'aborted'
+                ? loopResult.abortReason ?? 'tool_loop_aborted'
+                : loopResult.status;
+            await streamSender.abortWithError(abortReason);
+          } else {
+            streamSender.dispose();
+          }
         }
         await sendTextReply(this.socketAdapter, this.observability, target, replyText);
       }
@@ -1272,6 +1288,15 @@ export class AgentService {
             toolNames: matched.map((t) => t.toolName),
           },
         });
+
+        for (const item of matched) {
+          entry.resolvedToolMessages.push({
+            role: 'tool',
+            tool_call_id: item.toolCallId,
+            name: item.toolName,
+            content: buildMissingReissuedTokenToolResultContent(item.toolName, parsed.requestId),
+          });
+        }
 
         const matchedIds = new Set(matched.map((t) => t.toolCallId));
         entry.pendingTools = entry.pendingTools.filter((t) => !matchedIds.has(t.toolCallId));
@@ -1560,18 +1585,24 @@ export class AgentService {
 
   private validateAssistantConfig(profile: ProfileConfig): void {
     if (!profile.assistant.appid.trim()) {
-      throw new AgentValidationError('请先在「全局配置与预设」填写助理 appid', 'MISSING_APPID');
+      throw new AgentValidationError(
+        'Assistant appid is required',
+        'MISSING_APPID',
+        '请先在「全局配置与预设」填写助理 appid',
+      );
     }
     if (!profile.assistant.appsecret.trim()) {
       throw new AgentValidationError(
-        '请先在「全局配置与预设」填写助理 appsecret',
+        'Assistant appsecret is required',
         'MISSING_APPSECRET',
+        '请先在「全局配置与预设」填写助理 appsecret',
       );
     }
     if (!profile.endpoints.socketUrl.trim()) {
       throw new AgentValidationError(
-        '请先在「全局配置与预设」填写轻推消息代理地址',
+        'Qingtui socketUrl is required',
         'MISSING_SOCKET_URL',
+        '请先在「全局配置与预设」填写轻推消息代理地址',
       );
     }
   }
@@ -1615,17 +1646,6 @@ export class AgentService {
       payload: state,
     });
   }
-}
-
-function truncatePreview(text: string, maxLen = 120): string {
-  if (text.length <= maxLen) return text;
-  return `${text.slice(0, maxLen)}...`;
-}
-
-function maskTokenPreview(token: string): string {
-  const trimmed = token.trim();
-  if (trimmed.length <= 16) return `${trimmed.slice(0, 4)}***`;
-  return `${trimmed.slice(0, 10)}...${trimmed.slice(-6)}`;
 }
 
 function formatIdentityMode(mode: AgentIdentityMode): string {

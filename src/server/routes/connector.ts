@@ -1,8 +1,8 @@
-import { z, ZodError } from 'zod';
+import { z } from 'zod';
 import type { ConnectorChatService } from '../../connector/chatService.js';
 import type { ConnectorMcpService } from '../../connector/mcpService.js';
 import type { ConnectorOAuthService } from '../../connector/oauthService.js';
-import { HttpError, readJsonBody, sendHtml, sendJson } from '../httpUtils.js';
+import { readJsonBody, rethrowValidation, sendHtml, sendJson } from '../httpUtils.js';
 import type { Router } from '../router.js';
 
 const updateSettingsBodySchema = z.object({
@@ -23,18 +23,6 @@ const mcpCallToolBodySchema = z.object({
 const chatSendMessageBodySchema = z.object({
   message: z.string().trim().min(1, '对话消息不能为空'),
 });
-
-function rethrowValidation(error: unknown): never {
-  if (error instanceof ZodError) {
-    const first = error.issues[0];
-    throw new HttpError(
-      400,
-      first ? `${first.path.join('.') || 'body'}: ${first.message}` : 'Invalid request payload',
-      'VALIDATION_ERROR',
-    );
-  }
-  throw error;
-}
 
 export function registerConnectorRoutes(
   router: Router,

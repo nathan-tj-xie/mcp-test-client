@@ -1,4 +1,5 @@
 import { api } from '../api.js';
+import { escapeAttr, escapeHtml, sanitizeExternalHttpUrl } from '../utils.js';
 
 const SOCKET_STATUS_META = {
   disconnected: { label: '未连接', pillClass: '' },
@@ -277,7 +278,7 @@ export function createAgentTab(container, ctx) {
                 id="agent-clear-app-token-btn"
                 ${busyAction || !appTokenCache.cached ? 'disabled' : ''}
               >
-                ${busyAction === 'clear-app-token' ? '清除中...' : '清除应用令牌缓存'}
+                ${busyAction === 'clear-app-token' ? '清除中...' : '清除应用身份令牌缓存'}
               </button>
             </div>
           </div>
@@ -525,11 +526,12 @@ export function createAgentTab(container, ctx) {
                                       (tool) => `
                                         <span class="agent-tool-chip">
                                           <span class="is-mono">${escapeHtml(tool.toolName)}</span>
-                                          ${
-                                            tool.authUrl
-                                              ? `<a class="agent-auth-link-inline" href="${escapeAttr(tool.authUrl)}" target="_blank" rel="noopener noreferrer">授权链接</a>`
-                                              : ''
-                                          }
+                                          ${(() => {
+                                            const safeAuthUrl = sanitizeExternalHttpUrl(tool.authUrl);
+                                            return safeAuthUrl
+                                              ? `<a class="agent-auth-link-inline" href="${escapeAttr(safeAuthUrl)}" target="_blank" rel="noopener noreferrer">授权链接</a>`
+                                              : '';
+                                          })()}
                                         </span>
                                       `,
                                     )
@@ -988,16 +990,4 @@ function formatDateTime(iso) {
   if (Number.isNaN(date.getTime())) return String(iso || '');
   const pad = (n) => String(n).padStart(2, '0');
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
-}
-
-function escapeHtml(value) {
-  return String(value ?? '')
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;');
-}
-
-function escapeAttr(value) {
-  return escapeHtml(value);
 }

@@ -223,9 +223,13 @@ describe('配置持久化、环境预设与多方案管理', () => {
         expiresAt: '2026-05-01T10:15:00.000Z',
       });
 
-      // 验证没有残留临时文件（原子 rename 替换）
+      // 验证没有残留临时文件（原子 rename 替换）且状态文件权限为 0o600
       const files = await fs.readdir(dir);
       assert.deepEqual(files, ['state.json']);
+      if (process.platform !== 'win32') {
+        const stat = await fs.stat(stateFilePath);
+        assert.equal(stat.mode & 0o777, 0o600);
+      }
     } finally {
       await app1.close();
     }

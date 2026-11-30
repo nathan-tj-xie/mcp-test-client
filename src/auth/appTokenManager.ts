@@ -1,5 +1,6 @@
 import type { ProfileConfig } from '../config/types.js';
 import type { ObservabilityBus } from '../observability/bus.js';
+import { maskTokenPreview } from '../utils/format.js';
 import { decodeJwt, type DecodedJwtResult } from './jwt.js';
 
 export const APP_TOKEN_EARLY_REFRESH_MS = 60_000;
@@ -433,10 +434,4 @@ function tryParseJson(rawText: string): unknown {
   } catch {
     return rawText;
   }
-}
-
-function maskTokenPreview(token: string): string {
-  const trimmed = token.trim();
-  if (trimmed.length <= 16) return `${trimmed.slice(0, 4)}***`;
-  return `${trimmed.slice(0, 10)}...${trimmed.slice(-6)}`;
 }

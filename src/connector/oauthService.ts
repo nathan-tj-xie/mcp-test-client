@@ -199,6 +199,8 @@ export class ConnectorOAuthService {
     }
 
     const encodedBody = new URLSearchParams(bodyFields).toString();
+    const redactedHeaders = redactOAuthHeaders(headers);
+    const redactedBodyFields = redactOAuthFormFields(bodyFields);
     const startedAt = this.now();
 
     let response: Response;
@@ -219,14 +221,19 @@ export class ConnectorOAuthService {
           request: {
             method: 'POST',
             url: params.endpointUrl,
-            headers,
-            body: bodyFields,
+            headers: redactedHeaders,
+            body: redactedBodyFields,
           },
           error: message,
           durationMs: Math.max(0, this.now() - startedAt),
         },
       });
-      throw new HttpError(502, `${params.summaryPrefix} request failed: ${message}`, 'OAUTH_REQUEST_FAILED');
+      throw new HttpError(
+        502,
+        `OAuth ${params.action} request failed: ${message}`,
+        'OAUTH_REQUEST_FAILED',
+        `${params.summaryPrefix}失败：${message}`,
+      );
     }
 
     const rawText = await response.text();
@@ -235,8 +242,8 @@ export class ConnectorOAuthService {
       request: {
         method: 'POST',
         url: params.endpointUrl,
-        headers,
-        body: bodyFields,
+        headers: redactedHeaders,
+        body: redactedBodyFields,
       },
       response: {
         status: response.status,
@@ -347,26 +354,46 @@ export class ConnectorOAuthService {
     const profile = this.getProfile(profileId);
     const clientId = profile.sourceClient.clientId.trim();
     if (!clientId) {
-      throw new HttpError(400, '来源客户端 client_id 不能为空', 'MISSING_CLIENT_ID');
+      throw new HttpError(
+        400,
+        'Source client client_id is required',
+        'MISSING_CLIENT_ID',
+        '来源客户端 client_id 不能为空',
+      );
     }
 
     const scope = profile.sourceClient.scope.trim() || 'mcp';
     const resource =
       profile.sourceClient.resource.trim() || profile.endpoints.mcpEndpoint.trim();
     if (!resource) {
-      throw new HttpError(400, '目标 MCP resource 不能为空', 'MISSING_RESOURCE');
+      throw new HttpError(
+        400,
+        'Target MCP resource is required',
+        'MISSING_RESOURCE',
+        '目标 MCP resource 不能为空',
+      );
     }
 
     const redirectUri = profile.sourceClient.redirectUri.trim();
     if (!redirectUri) {
-      throw new HttpError(400, '本地回调 redirect_uri 不能为空', 'MISSING_REDIRECT_URI');
+      throw new HttpError(
+        400,
+        'Local callback redirect_uri is required',
+        'MISSING_REDIRECT_URI',
+        '本地回调 redirect_uri 不能为空',
+      );
     }
 
     let parsedRedirect: URL;
     try {
       parsedRedirect = new URL(redirectUri);
     } catch {
-      throw new HttpError(400, `无效的 redirect_uri: ${redirectUri}`, 'INVALID_REDIRECT_URI');
+      throw new HttpError(
+        400,
+        `Invalid redirect_uri: ${redirectUri}`,
+        'INVALID_REDIRECT_URI',
+        `无效的 redirect_uri: ${redirectUri}`,
+      );
     }
 
     const endpoints = await this.ensureResolvedEndpoints(profile, [
@@ -909,12 +936,22 @@ export class ConnectorOAuthService {
     const profile = this.getProfile(profileId);
     const currentTokens = profile.connectorTokens;
     if (!currentTokens || !currentTokens.refreshToken) {
-      throw new HttpError(400, '当前方案缺少可用的 refresh_token，无法刷新令牌', 'MISSING_REFRESH_TOKEN');
+      throw new HttpError(
+        400,
+        'Missing refresh_token for token refresh',
+        'MISSING_REFRESH_TOKEN',
+        '当前方案缺少可用的 refresh_token，无法刷新令牌',
+      );
     }
 
     const clientId = profile.sourceClient.clientId.trim();
     if (!clientId) {
-      throw new HttpError(400, '来源客户端 client_id 不能为空', 'MISSING_CLIENT_ID');
+      throw new HttpError(
+        400,
+        'Source client client_id is required',
+        'MISSING_CLIENT_ID',
+        '来源客户端 client_id 不能为空',
+      );
     }
 
     const resource =
@@ -922,7 +959,12 @@ export class ConnectorOAuthService {
       profile.sourceClient.resource.trim() ||
       profile.endpoints.mcpEndpoint.trim();
     if (!resource) {
-      throw new HttpError(400, '目标 MCP resource 不能为空', 'MISSING_RESOURCE');
+      throw new HttpError(
+        400,
+        'Target MCP resource is required',
+        'MISSING_RESOURCE',
+        '目标 MCP resource 不能为空',
+      );
     }
 
     const endpoints = await this.ensureResolvedEndpoints(profile, ['tokenEndpoint']);
@@ -1037,7 +1079,12 @@ export class ConnectorOAuthService {
     }
     const tokens = profile.connectorTokens;
     if (!tokens) {
-      throw new HttpError(400, '当前方案暂无本地保存的连接器令牌', 'MISSING_TOKEN');
+      throw new HttpError(
+        400,
+        'No saved connector user identity token found for this profile',
+        'MISSING_TOKEN',
+        '当前方案暂无本地保存的连接器用户身份令牌',
+      );
     }
     const candidate =
       tokenTypeHint === 'refresh_token' ? tokens.refreshToken : tokens.accessToken;
@@ -1045,9 +1092,12 @@ export class ConnectorOAuthService {
       throw new HttpError(
         400,
         tokenTypeHint === 'refresh_token'
+          ? 'Missing refresh_token for this profile'
+          : 'Missing user identity access_token for this profile',
+        'MISSING_TOKEN',
+        tokenTypeHint === 'refresh_token'
           ? '当前方案缺少可用的 refresh_token'
           : '当前方案缺少可用的用户身份令牌',
-        'MISSING_TOKEN',
       );
     }
     return { token: candidate, tokenTypeHint };
@@ -1060,7 +1110,12 @@ export class ConnectorOAuthService {
     const profile = this.getProfile(profileId);
     const clientId = profile.sourceClient.clientId.trim();
     if (!clientId) {
-      throw new HttpError(400, '来源客户端 client_id 不能为空', 'MISSING_CLIENT_ID');
+      throw new HttpError(
+        400,
+        'Source client client_id is required',
+        'MISSING_CLIENT_ID',
+        '来源客户端 client_id 不能为空',
+      );
     }
 
     const { token, tokenTypeHint } = this.pickTokenForOperation(profile, options, 'access_token');
@@ -1093,7 +1148,12 @@ export class ConnectorOAuthService {
     const profile = this.getProfile(profileId);
     const clientId = profile.sourceClient.clientId.trim();
     if (!clientId) {
-      throw new HttpError(400, '来源客户端 client_id 不能为空', 'MISSING_CLIENT_ID');
+      throw new HttpError(
+        400,
+        'Source client client_id is required',
+        'MISSING_CLIENT_ID',
+        '来源客户端 client_id 不能为空',
+      );
     }
 
     const defaultHint: TokenTypeHint = profile.connectorTokens?.refreshToken
@@ -1145,4 +1205,35 @@ export class ConnectorOAuthService {
     });
     return this.getStatus(profile.id);
   }
+}
+
+/**
+ * 脱敏 OAuth 请求头中的 Authorization 凭证，保留认证方案名（如 Basic ***）
+ */
+function redactOAuthHeaders(headers: Record<string, string>): Record<string, string> {
+  const redacted: Record<string, string> = {};
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === 'authorization') {
+      const scheme = value.trim().split(/\s+/)[0];
+      redacted[key] = scheme ? `${scheme} ***` : '***';
+    } else {
+      redacted[key] = value;
+    }
+  }
+  return redacted;
+}
+
+/**
+ * 脱敏 OAuth 表单请求体中的静态密钥与 PKCE code_verifier，保留 grant_type/resource/scope 等排障字段
+ */
+function redactOAuthFormFields(fields: Record<string, string>): Record<string, string> {
+  const redacted: Record<string, string> = {};
+  for (const [key, value] of Object.entries(fields)) {
+    if (key === 'client_secret' || key === 'code_verifier') {
+      redacted[key] = '***';
+    } else {
+      redacted[key] = value;
+    }
+  }
+  return redacted;
 }

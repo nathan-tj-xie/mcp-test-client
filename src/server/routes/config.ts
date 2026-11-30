@@ -1,9 +1,9 @@
-import { z, ZodError } from 'zod';
+import { z } from 'zod';
 import { listEnvironmentPresets } from '../../config/presets.js';
 import type { ConfigStore } from '../../config/store.js';
 import type { ProfileConfig } from '../../config/types.js';
 import type { ObservabilityBus } from '../../observability/bus.js';
-import { HttpError, readJsonBody, sendJson } from '../httpUtils.js';
+import { HttpError, readJsonBody, rethrowValidation, sendJson } from '../httpUtils.js';
 import type { Router } from '../router.js';
 
 const applyPresetBodySchema = z.object({
@@ -40,20 +40,8 @@ function redactProfileForLog(profile: ProfileConfig): Record<string, unknown> {
   };
 }
 
-function rethrowValidation(error: unknown): never {
-  if (error instanceof ZodError) {
-    const first = error.issues[0];
-    throw new HttpError(
-      400,
-      first ? `${first.path.join('.') || 'body'}: ${first.message}` : 'Invalid request payload',
-      'VALIDATION_ERROR',
-    );
-  }
-  throw error;
-}
-
 export interface ConfigRouteHooks {
-  onActiveProfileChanged?: (profile: ProfileConfig) => void;
+  onActiveProfileChanged?: (profile: ProfileConfig) => void | Promise<void>;
 }
 
 export function registerConfigRoutes(
@@ -120,7 +108,7 @@ export function registerConfigRoutes(
     if (!profile) {
       throw new HttpError(404, `Profile not found: ${params.id}`, 'PROFILE_NOT_FOUND');
     }
-    hooks?.onActiveProfileChanged?.(profile);
+    await hooks?.onActiveProfileChanged?.(profile);
     observability.record({
       type: 'system',
       summary: `已切换当前激活配置方案为「${profile.name}」`,
@@ -156,6 +144,7 @@ export function registerConfigRoutes(
   });
 
   router.delete('/api/config/profiles/:id', async ({ res, params }) => {
+    const previousActiveProfileId = configStore.getState().activeProfileId;
     const existing = configStore.getProfile(params.id);
     const result = await configStore.deleteProfile(params.id);
     if (!result.deleted) {
@@ -163,6 +152,9 @@ export function registerConfigRoutes(
         throw new HttpError(404, `Profile not found: ${params.id}`, 'PROFILE_NOT_FOUND');
       }
       throw new HttpError(400, 'At least one profile must remain', 'LAST_PROFILE');
+    }
+    if (result.activeProfileId !== previousActiveProfileId) {
+      await hooks?.onActiveProfileChanged?.(configStore.getActiveProfile());
     }
     observability.record({
       type: 'system',

@@ -1,4 +1,5 @@
 import type { ObservabilityBus } from '../observability/bus.js';
+import { truncatePreview } from '../utils/format.js';
 import type {
   QingtuiSocketAdapter,
   QingtuiStreamChunkStatus,
@@ -470,7 +471,7 @@ export class QingtuiStreamSender {
                 seq,
                 status,
                 deltaLength: delta.length,
-                deltaPreview: truncatePreview(delta),
+                deltaPreview: truncatePreview(delta, 80),
                 sentContentChunkCount: this.sentContentChunkCount,
                 deliveredChars: this.deliveredChars,
                 response: res.rawResponse,
@@ -635,9 +636,4 @@ export class QingtuiStreamSender {
     this.clearThrottleTimer();
     this.clearKeepAliveTimer();
   }
-}
-
-function truncatePreview(text: string, maxLen = 80): string {
-  if (text.length <= maxLen) return text;
-  return `${text.slice(0, maxLen)}...`;
 }

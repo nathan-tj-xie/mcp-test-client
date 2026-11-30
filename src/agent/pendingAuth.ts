@@ -1,6 +1,7 @@
 import type { AgentIdentityMode } from '../config/types.js';
 import type { ChatMessage, OpenAiToolDefinition } from '../llm/types.js';
 import type { QingtuiMcpErrorDetail } from '../mcp/types.js';
+import { truncatePreview } from '../utils/format.js';
 import type { ParsedMcpAuthResultEvent } from './inbound.js';
 import type { ReplyTarget } from './outbound.js';
 
@@ -137,6 +138,23 @@ export function buildDeniedToolResultContent(
     request_id: requestId,
     message:
       '用户已拒绝本次工具授权请求，未能获取该工具的数据或执行操作。请礼貌向用户说明无法继续执行该步骤。',
+  });
+}
+
+/**
+ * 构造补授权 APPROVED 回调缺少重签 user_token 时回传给 OpenAI 模型的结构化失败工具结果 JSON 字符串
+ */
+export function buildMissingReissuedTokenToolResultContent(
+  toolName: string,
+  requestId: string | null,
+): string {
+  return JSON.stringify({
+    error_code: 'MISSING_REISSUED_USER_TOKEN',
+    status: 'APPROVED_WITHOUT_USER_TOKEN',
+    tool_name: toolName,
+    request_id: requestId,
+    message:
+      '用户已同意本次授权，但回调事件未携带重签的用户身份令牌（user_token），无法重试该工具。请说明该步骤未能获取结果。',
   });
 }
 
@@ -371,7 +389,7 @@ export class PendingAuthManager {
           authUrl: tool.authUrl,
           missingPermissions: [...tool.missingPermissions],
         })),
-        userTextPreview: truncatePreview(entry.userText),
+        userTextPreview: truncatePreview(entry.userText, 80, { trim: true }),
         createdAt: new Date(entry.createdAtMs).toISOString(),
         expiresAt: new Date(entry.expiresAtMs).toISOString(),
         expiresAtMs: entry.expiresAtMs,
@@ -412,10 +430,4 @@ function extractRawEventToolCode(authEvent: ParsedMcpAuthResultEvent): string | 
     return candidate.trim();
   }
   return null;
-}
-
-function truncatePreview(text: string, maxLen = 80): string {
-  const trimmed = text.trim();
-  if (trimmed.length <= maxLen) return trimmed;
-  return `${trimmed.slice(0, maxLen)}...`;
 }

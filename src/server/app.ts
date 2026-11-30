@@ -177,7 +177,7 @@ export function createApp(options: CreateAppOptions = {}): AppInstance {
         sendJson(res, error.statusCode, {
           error: {
             code: error.code,
-            message: error.message,
+            message: error.userMessage,
           },
         });
         return;

@@ -1,4 +1,5 @@
 import type { LlmConfig } from '../config/types.js';
+import { truncatePreview } from '../utils/format.js';
 import type { OpenAiCompatibleClient } from './client.js';
 import type {
   ChatCompletionRequest,
@@ -203,7 +204,7 @@ export async function runToolCallingLoop(
           arguments: parsedResult.ok ? parsedResult.value : {},
           rawArguments: toolCall.function.arguments,
           isError: true,
-          outputPreview: truncatePreview(outcome.replyText),
+          outputPreview: truncatePreview(outcome.replyText, 160),
           meta: outcome.meta,
         });
         return {
@@ -226,7 +227,7 @@ export async function runToolCallingLoop(
           arguments: parsedResult.ok ? parsedResult.value : {},
           rawArguments: toolCall.function.arguments,
           isError: true,
-          outputPreview: truncatePreview(outcome.suspendReason),
+          outputPreview: truncatePreview(outcome.suspendReason, 160),
           meta: outcome.meta,
         });
         if (!suspendedInRound) {
@@ -244,7 +245,7 @@ export async function runToolCallingLoop(
         arguments: parsedResult.ok ? parsedResult.value : {},
         rawArguments: toolCall.function.arguments,
         isError: Boolean(outcome.isError),
-        outputPreview: truncatePreview(outcome.content),
+        outputPreview: truncatePreview(outcome.content, 160),
         meta: outcome.meta,
       });
 
@@ -308,9 +309,4 @@ function parseToolArguments(
       error: error instanceof Error ? error.message : 'Malformed JSON',
     };
   }
-}
-
-function truncatePreview(text: string, maxLen = 160): string {
-  if (text.length <= maxLen) return text;
-  return `${text.slice(0, maxLen)}...`;
 }

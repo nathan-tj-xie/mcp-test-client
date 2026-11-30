@@ -77,6 +77,7 @@ describe('应用骨架与健康检查', () => {
         ['/styles/layout.css', /text\/css/],
         ['/styles/components.css', /text\/css/],
         ['/js/api.js', /javascript/],
+        ['/js/utils.js', /javascript/],
         ['/js/app.js', /javascript/],
         ['/js/tabs/config.js', /javascript/],
         ['/js/tabs/agent.js', /javascript/],
@@ -89,6 +90,25 @@ describe('应用骨架与健康检查', () => {
         assert.equal(assetRes.status, 200, `Expected 200 for ${assetPath}`);
         assert.match(assetRes.headers.get('content-type') ?? '', mimePattern);
       }
+
+      // 校验前端共享工具模块导出安全 URL 校验函数并仅允许 http/https 协议
+      const utilsModulePath = new URL('../../public/js/utils.js', import.meta.url).href;
+      const utilsMod = (await import(utilsModulePath)) as {
+        sanitizeExternalHttpUrl: (raw: unknown) => string | null;
+      };
+      assert.equal(
+        utilsMod.sanitizeExternalHttpUrl('https://qaqtopen.qingtui.com/auth?id=1'),
+        'https://qaqtopen.qingtui.com/auth?id=1',
+      );
+      assert.equal(
+        utilsMod.sanitizeExternalHttpUrl('http://127.0.0.1:38080/callback'),
+        'http://127.0.0.1:38080/callback',
+      );
+      assert.equal(utilsMod.sanitizeExternalHttpUrl('javascript:alert(1)'), null);
+      assert.equal(utilsMod.sanitizeExternalHttpUrl('  JAVASCRIPT:alert(1)'), null);
+      assert.equal(utilsMod.sanitizeExternalHttpUrl('data:text/html,<script>alert(1)</script>'), null);
+      assert.equal(utilsMod.sanitizeExternalHttpUrl('not a url'), null);
+      assert.equal(utilsMod.sanitizeExternalHttpUrl(null), null);
 
       // 静态文件目录穿越必须被拦截
       const traversalRes = await fetch(`${address.baseUrl}/..%2Fpackage.json`);

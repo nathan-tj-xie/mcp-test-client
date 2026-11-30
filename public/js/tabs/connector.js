@@ -1,4 +1,5 @@
 import { api, requestJson } from '../api.js';
+import { escapeAttr, escapeHtml, sanitizeExternalHttpUrl } from '../utils.js';
 
 /**
  * 「连接器测试台」工作区模块
@@ -454,12 +455,18 @@ export function createConnectorTab(container, ctx) {
         { method: 'POST' },
       );
       lastStartResult = res;
-      const opened = window.open(res.authorizationUrl, '_blank');
-      if (opened) {
-        ctx.toast('已在新窗口打开连接器入口链接，请完成扫码与授权');
-      } else {
+      const safeAuthUrl = sanitizeExternalHttpUrl(res.authorizationUrl);
+      if (!safeAuthUrl) {
         activeSubTab = 'oauth';
-        ctx.toast('浏览器拦截了弹窗，请点击「打开授权页」按钮继续');
+        ctx.toast('连接器入口链接协议不合法（仅允许 http/https），已阻止自动打开', true);
+      } else {
+        const opened = window.open(safeAuthUrl, '_blank');
+        if (opened) {
+          ctx.toast('已在新窗口打开连接器入口链接，请完成扫码与授权');
+        } else {
+          activeSubTab = 'oauth';
+          ctx.toast('浏览器拦截了弹窗，请点击「打开授权页」按钮继续');
+        }
       }
       await fetchStatus(true);
     } catch (err) {
@@ -1239,7 +1246,12 @@ function renderOAuthSection({
                   <span>已生成连接器入口链接（PKCE S256 · 事务有效至 ${escapeHtml(formatIso(lastStartResult.expiresAt))}）</span>
                   <div class="editor-actions">
                     <button type="button" class="btn btn-sm" data-connector-action="copy-auth-url">复制链接</button>
-                    <a class="btn btn-sm btn-primary" href="${escapeAttr(lastStartResult.authorizationUrl)}" target="_blank" rel="opener">打开授权页</a>
+                    ${(() => {
+                      const safeStartUrl = sanitizeExternalHttpUrl(lastStartResult.authorizationUrl);
+                      return safeStartUrl
+                        ? `<a class="btn btn-sm btn-primary" href="${escapeAttr(safeStartUrl)}" target="_blank" rel="opener">打开授权页</a>`
+                        : '<span class="badge badge-warn">链接协议不安全，已拦截跳转</span>';
+                    })()}
                   </div>
                 </div>
                 <p class="auth-link-url">${escapeHtml(lastStartResult.authorizationUrl)}</p>
@@ -1743,12 +1755,13 @@ function renderCallResultPanel({ result, lastCallRequest, tokenState, busyAction
                   : ''
               }
               <div class="mcp-auth-actions">
-                ${
-                  result.authRequired.authUrl
-                    ? `
+                ${(() => {
+                  const safeAuthUrl = sanitizeExternalHttpUrl(result.authRequired.authUrl);
+                  if (safeAuthUrl) {
+                    return `
                       <a
                         class="btn btn-primary"
-                        href="${escapeAttr(result.authRequired.authUrl)}"
+                        href="${escapeAttr(safeAuthUrl)}"
                         target="_blank"
                         rel="noopener noreferrer"
                       >
@@ -1757,9 +1770,12 @@ function renderCallResultPanel({ result, lastCallRequest, tokenState, busyAction
                       <button type="button" class="btn btn-sm" data-connector-action="mcp-copy-auth-url">
                         复制授权链接
                       </button>
-                    `
-                    : ''
-                }
+                    `;
+                  }
+                  return result.authRequired.authUrl
+                    ? '<span class="badge badge-warn">授权链接协议不安全（仅允许 http/https），已拦截跳转</span>'
+                    : '';
+                })()}
                 <button
                   type="button"
                   class="btn"
@@ -2091,12 +2107,13 @@ function renderChatMessageBubble({ msg, originalUserText, tokenState, busyAction
                         : ''
                     }
                     <div class="mcp-auth-actions">
-                      ${
-                        item.authUrl
-                          ? `
+                      ${(() => {
+                        const safeAuthUrl = sanitizeExternalHttpUrl(item.authUrl);
+                        if (safeAuthUrl) {
+                          return `
                             <a
                               class="btn btn-sm btn-primary"
-                              href="${escapeAttr(item.authUrl)}"
+                              href="${escapeAttr(safeAuthUrl)}"
                               target="_blank"
                               rel="noopener noreferrer"
                             >
@@ -2105,13 +2122,16 @@ function renderChatMessageBubble({ msg, originalUserText, tokenState, busyAction
                             <button
                               type="button"
                               class="btn btn-sm"
-                              data-chat-copy-url="${escapeAttr(item.authUrl)}"
+                              data-chat-copy-url="${escapeAttr(safeAuthUrl)}"
                             >
                               复制授权链接
                             </button>
-                          `
-                          : ''
-                      }
+                          `;
+                        }
+                        return item.authUrl
+                          ? '<span class="badge badge-warn">授权链接协议不安全（仅允许 http/https），已拦截跳转</span>'
+                          : '';
+                      })()}
                       <button
                         type="button"
                         class="btn btn-sm"
@@ -2434,17 +2454,4 @@ async function copyText(text) {
   textarea.select();
   document.execCommand('copy');
   textarea.remove();
-}
-
-function escapeHtml(value) {
-  return String(value ?? '')
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;');
-}
-
-function escapeAttr(value) {
-  return escapeHtml(value);
 }

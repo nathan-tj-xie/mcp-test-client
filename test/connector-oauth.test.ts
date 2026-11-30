@@ -706,6 +706,73 @@ describe('连接器测试台 OAuth 2.1 授权与令牌生命周期', () => {
       assert.ok(actions.has('introspect'));
       assert.ok(actions.has('revoke'));
       assert.ok(actions.has('clear_tokens'));
+
+      // 7. 校验 OAuth 观测事件与调试返回体对 Authorization 头、client_secret 与 code_verifier 完整脱敏
+      const serializedEvents = JSON.stringify(obsBody.events);
+      const basicCreds = Buffer.from('source_client_test:source_secret_test', 'utf8').toString('base64');
+      assert.equal(serializedEvents.includes(basicCreds), false, '观测事件不得包含明文 Basic 凭证');
+      assert.equal(
+        serializedEvents.includes('source_secret_test'),
+        false,
+        '观测事件不得包含明文 client_secret',
+      );
+
+      const tokenExchangeEvent = obsBody.events.find(
+        (e) => (e.payload as Record<string, unknown>)?.action === 'token_exchange',
+      );
+      assert.ok(tokenExchangeEvent);
+      const exchangePayload = tokenExchangeEvent.payload as {
+        request: { headers: Record<string, string>; body: Record<string, string> };
+      };
+      assert.equal(exchangePayload.request.headers.Authorization, 'Basic ***');
+      assert.equal(exchangePayload.request.body.code_verifier, '***');
+      assert.equal(exchangePayload.request.body.grant_type, 'authorization_code');
+      assert.equal(exchangePayload.request.body.resource, targetResource);
+
+      // 调试返回体中的 Authorization 同样脱敏
+      const serializedRefreshBody = JSON.stringify(refreshBody);
+      assert.equal(serializedRefreshBody.includes(basicCreds), false);
+      assert.equal(
+        (refreshBody.exchange.request as { headers?: Record<string, string> }).headers?.Authorization,
+        'Basic ***',
+      );
+
+      // 切换为 client_secret_post 后验证 body.client_secret 也脱敏
+      await fetch(`${baseUrl}/api/config/profiles/${profile.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sourceClient: {
+            clientId: 'source_client_test',
+            clientSecret: 'source_secret_test',
+            scope: 'mcp',
+            resource: targetResource,
+            redirectUri: `${baseUrl}/oauth/callback`,
+            tokenAuthMethod: 'client_secret_post',
+          },
+        }),
+      });
+      const postIntrospectRes = await fetch(`${baseUrl}/api/connector/oauth/introspect`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: refreshedAccessToken, tokenTypeHint: 'access_token' }),
+      });
+      assert.equal(postIntrospectRes.status, 200);
+      const postIntrospectBody = (await postIntrospectRes.json()) as {
+        exchange: { request: { body: Record<string, string> } };
+      };
+      assert.equal(postIntrospectBody.exchange.request.body.client_secret, '***');
+      assert.equal(postIntrospectBody.exchange.request.body.client_id, 'source_client_test');
+      assert.equal(JSON.stringify(postIntrospectBody).includes('source_secret_test'), false);
+
+      const postObsBody = (await (
+        await fetch(`${baseUrl}/api/events/history?type=oauth`)
+      ).json()) as { events: ObservabilityEvent[] };
+      assert.equal(
+        JSON.stringify(postObsBody.events).includes('source_secret_test'),
+        false,
+        'client_secret_post 观测事件不得包含明文 client_secret',
+      );
     } finally {
       await app.close();
       await stub.close();

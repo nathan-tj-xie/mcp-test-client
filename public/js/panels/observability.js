@@ -1,4 +1,5 @@
 import { api } from '../api.js';
+import { escapeAttr, escapeHtml } from '../utils.js';
 
 const ALL_TYPES = [
   'socket',
@@ -266,16 +267,4 @@ async function copyText(text) {
   textarea.select();
   document.execCommand('copy');
   textarea.remove();
-}
-
-function escapeHtml(value) {
-  return String(value ?? '')
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;');
-}
-
-function escapeAttr(value) {
-  return escapeHtml(value);
 }

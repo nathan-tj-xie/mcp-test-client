@@ -1,4 +1,5 @@
 import type { ChatMessage } from '../llm/types.js';
+import { truncatePreview } from '../utils/format.js';
 
 export const DEFAULT_MAX_SESSION_TURNS = 20;
 
@@ -79,7 +80,7 @@ export class AgentSessionManager {
 
     const preview =
       lastUserText !== undefined
-        ? truncatePreview(lastUserText)
+        ? truncatePreview(lastUserText, 80, { trim: true })
         : existing?.lastUserPreview ?? '';
 
     this.sessions.set(sessionKey, {
@@ -142,10 +143,4 @@ function trimMessagesByTurns(messages: ChatMessage[], maxTurns: number): ChatMes
   }
   const startIndex = userIndices[userIndices.length - maxTurns];
   return messages.slice(startIndex);
-}
-
-function truncatePreview(text: string, maxLen = 80): string {
-  const trimmed = text.trim();
-  if (trimmed.length <= maxLen) return trimmed;
-  return `${trimmed.slice(0, maxLen)}...`;
 }

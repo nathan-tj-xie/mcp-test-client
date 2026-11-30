@@ -5,6 +5,7 @@ import type { ChatMessage } from '../llm/types.js';
 import { mcpToolsToOpenAiTools } from '../mcp/client.js';
 import type { ObservabilityBus } from '../observability/bus.js';
 import { HttpError } from '../server/httpUtils.js';
+import { truncatePreview } from '../utils/format.js';
 import type { ConnectorMcpService } from './mcpService.js';
 import type { ConnectorOAuthService } from './oauthService.js';
 import type {
@@ -96,15 +97,16 @@ export class ConnectorChatService {
   async sendMessage(rawMessage: string, profileId?: string): Promise<ConnectorChatSendResult> {
     const userText = rawMessage.trim();
     if (!userText) {
-      throw new HttpError(400, '对话消息不能为空', 'EMPTY_MESSAGE');
+      throw new HttpError(400, 'Chat message must not be empty', 'EMPTY_MESSAGE', '对话消息不能为空');
     }
 
     const profile = this.connectorOAuth.getProfile(profileId);
     if (!profile.llm.baseUrl.trim() || !profile.llm.model.trim()) {
       throw new HttpError(
         400,
-        '请先在「全局配置与环境预设」中填写 OpenAI 兼容模型的 baseUrl 与 model',
+        'OpenAI-compatible LLM baseUrl and model are required',
         'MISSING_LLM_CONFIG',
+        '请先在「全局配置与环境预设」中填写 OpenAI 兼容模型的 baseUrl 与 model',
       );
     }
 
@@ -284,7 +286,7 @@ export class ConnectorChatService {
               historyMessageCount: historyMessages.length,
               toolCount: tools.length,
               toolNames: tools.map((t) => t.function.name),
-              userTextPreview: truncatePreview(userText),
+              userTextPreview: truncatePreview(userText, 120, { trim: true }),
             },
           });
         },
@@ -312,7 +314,7 @@ export class ConnectorChatService {
                 name: call.function.name,
                 arguments: call.function.arguments,
               })),
-              replyPreview: truncatePreview(completion.content),
+              replyPreview: truncatePreview(completion.content, 120, { trim: true }),
             },
           });
         },
@@ -659,10 +661,4 @@ function trimStoredTurns(turns: StoredChatTurn[], maxTurns: number): StoredChatT
     return result.slice(result.length - maxDisplayTurns);
   }
   return result;
-}
-
-function truncatePreview(text: string, maxLen = 120): string {
-  const trimmed = text.trim();
-  if (trimmed.length <= maxLen) return trimmed;
-  return `${trimmed.slice(0, maxLen)}...`;
 }

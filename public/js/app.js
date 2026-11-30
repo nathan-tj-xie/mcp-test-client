@@ -3,6 +3,7 @@ import { createObservabilityPanel } from './panels/observability.js';
 import { createAgentTab } from './tabs/agent.js';
 import { createConfigTab } from './tabs/config.js';
 import { createConnectorTab } from './tabs/connector.js';
+import { escapeAttr, escapeHtml } from './utils.js';
 
 const state = {
   activeProfileId: '',
@@ -126,18 +127,6 @@ toggleObsBtn.addEventListener('click', () => {
   toggleObsBtn.setAttribute('aria-expanded', String(!state.obsCollapsed));
   toggleObsBtn.textContent = state.obsCollapsed ? '展开观测面板' : '收起观测面板';
 });
-
-function escapeHtml(value) {
-  return String(value ?? '')
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;');
-}
-
-function escapeAttr(value) {
-  return escapeHtml(value);
-}
 
 reloadConfig().catch((err) => {
   toast(`加载配置失败：${err.message}`, true);

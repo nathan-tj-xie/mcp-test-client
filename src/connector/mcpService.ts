@@ -56,8 +56,9 @@ export class ConnectorMcpService {
     if (!ensured.accessToken || !ensured.tokenState) {
       throw new HttpError(
         400,
-        '当前方案暂无连接器用户身份令牌，请先完成连接器授权',
+        'Connector user identity token is missing; complete OAuth authorization first',
         'MISSING_CONNECTOR_TOKEN',
+        '当前方案暂无连接器用户身份令牌，请先完成连接器授权',
       );
     }
 
@@ -68,8 +69,9 @@ export class ConnectorMcpService {
     if (!endpoint) {
       throw new HttpError(
         400,
-        '未配置目标 MCP resource 或轻推 MCP Server 地址',
+        'Target MCP resource or MCP endpoint is not configured',
         'MISSING_MCP_ENDPOINT',
+        '未配置目标 MCP resource 或轻推 MCP Server 地址',
       );
     }
 
@@ -161,7 +163,7 @@ export class ConnectorMcpService {
   ): Promise<ConnectorMcpCallToolResult> {
     const toolName = params.name.trim();
     if (!toolName) {
-      throw new HttpError(400, 'MCP 工具名称不能为空', 'INVALID_TOOL_NAME');
+      throw new HttpError(400, 'MCP tool name is required', 'INVALID_TOOL_NAME', 'MCP 工具名称不能为空');
     }
     const toolArgs = params.arguments ?? {};
 

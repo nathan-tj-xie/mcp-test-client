@@ -881,4 +881,205 @@ describe('测试智能体：单聊流式回复支持', () => {
     };
     assert.equal(afterRestart.settings.streamingEnabled, true);
   });
+
+  it('回归测试：工具调用轮输出前导文本后进入 suspended / aborted / max_rounds_exceeded 时关闭占位（status=5）并停止全部定时器，不留悬空占位', async () => {
+    const baseTime = Date.UTC(2026, 4, 1, 12, 0, 0);
+    const userToken = createUnsignedJwt({
+      sub: 'open_dangling_stream',
+      identity: 'user',
+      entry: 'im',
+      app_id: 'assistant-stream-01',
+      domain_id: 'dom_01',
+      iat: Math.floor(baseTime / 1000),
+      exp: Math.floor(baseTime / 1000) + 600,
+    });
+
+    let mcpMode: 'unauthorized_tool' | 'http_401' | 'ok' = 'unauthorized_tool';
+    const mcpStub: StubMcpServer = await startStubMcpServer({
+      authorize: ({ rpcMethod }) => {
+        if (mcpMode === 'http_401' && rpcMethod === 'tools/call') {
+          return {
+            status: 401,
+            wwwAuthenticate: 'Bearer error="invalid_token", error_description="expired"',
+            body: { error: 'invalid_token' },
+          };
+        }
+        return null;
+      },
+      tools: [
+        {
+          name: 'calendar_read',
+          description: '读取日程',
+          inputSchema: { date: z.string() },
+          handler: async () => {
+            if (mcpMode === 'unauthorized_tool') {
+              return {
+                isError: true,
+                content: [
+                  {
+                    type: 'text',
+                    text: JSON.stringify({
+                      error_code: 'USER_NOT_AUTHORIZED',
+                      message: '缺少日程权限',
+                      missing_permissions: ['calendar:read'],
+                      auth_url: 'https://auth.qa.example.com/approve?req=req-stream-1',
+                      auth_message:
+                        '请点击授权链接完成授权：https://auth.qa.example.com/approve?req=req-stream-1',
+                    }),
+                  },
+                ],
+              };
+            }
+            return {
+              content: [{ type: 'text', text: JSON.stringify({ ok: true }) }],
+            };
+          },
+        },
+      ],
+    });
+    stubServers.push(mcpStub);
+
+    let llmCallSeq = 0;
+    const openaiStub: StubHttpServer = await startStubHttpServer((req, res) => {
+      if (req.method === 'POST' && req.url === '/v1/chat/completions') {
+        llmCallSeq += 1;
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache',
+        });
+        // 每轮均先输出前导文本 delta（触发创建流式占位），再返回 tool_calls
+        res.write(
+          `data: ${JSON.stringify({
+            id: `chatcmpl-lead-${llmCallSeq}`,
+            model: 'gpt-stream-test',
+            choices: [{ index: 0, delta: { content: '我先帮您查询一下...' }, finish_reason: null }],
+          })}\n\n`,
+        );
+        res.write(
+          `data: ${JSON.stringify({
+            id: `chatcmpl-lead-${llmCallSeq}`,
+            model: 'gpt-stream-test',
+            choices: [
+              {
+                index: 0,
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: `call_cal_${llmCallSeq}`,
+                      type: 'function',
+                      function: { name: 'calendar_read', arguments: '{"date":"2026-05-01"}' },
+                    },
+                  ],
+                },
+                finish_reason: 'tool_calls',
+              },
+            ],
+          })}\n\n`,
+        );
+        res.write('data: [DONE]\n\n');
+        res.end();
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    stubServers.push(openaiStub);
+
+    const { socketAdapter, clock } = await setupConnectedAgent({
+      openaiBaseUrl: `${openaiStub.baseUrl}/v1`,
+      mcpEndpoint: mcpStub.endpoint,
+      streamingEnabled: true,
+    });
+
+    // === 场景 1：前导文本 + tool_calls -> USER_NOT_AUTHORIZED (suspended) ===
+    mcpMode = 'unauthorized_tool';
+    socketAdapter.pushInbound({
+      type: 'event_callback',
+      event_id: 'evt-dangling-suspend',
+      event: {
+        type: 'message',
+        chat_type: 'single',
+        open_id: 'open_dangling_1',
+        account_id: 'acc_dangling_1',
+        msg_id: 'msg-dangling-suspend',
+        user_token: userToken,
+        text: '查一下日程',
+      },
+    });
+
+    await waitForCondition(() => socketAdapter.sentMessages.length === 1);
+    assert.equal(socketAdapter.streamPlaceholderCalls.length, 1);
+    const suspendPlaceholderId = 'stream-msg-1';
+    await waitForCondition(() =>
+      socketAdapter.streamChunkCalls.some(
+        (c) => c.streamMsgId === suspendPlaceholderId && c.status === 5,
+      ),
+    );
+    assert.equal(clock.pendingTimerCount(), 0);
+    assert.match(
+      String((socketAdapter.sentMessages[0].message.text as { content?: string })?.content ?? ''),
+      /授权链接/,
+    );
+
+    // === 场景 2：前导文本 + tool_calls -> max_rounds_exceeded ===
+    mcpMode = 'ok';
+    socketAdapter.pushInbound({
+      type: 'event_callback',
+      event_id: 'evt-dangling-maxrounds',
+      event: {
+        type: 'message',
+        chat_type: 'single',
+        open_id: 'open_dangling_2',
+        account_id: 'acc_dangling_2',
+        msg_id: 'msg-dangling-maxrounds',
+        user_token: userToken,
+        text: '一直查日程',
+      },
+    });
+
+    await waitForCondition(() => socketAdapter.sentMessages.length === 2);
+    assert.equal(socketAdapter.streamPlaceholderCalls.length, 2);
+    const maxRoundsPlaceholderId = 'stream-msg-2';
+    await waitForCondition(() =>
+      socketAdapter.streamChunkCalls.some(
+        (c) => c.streamMsgId === maxRoundsPlaceholderId && c.status === 5,
+      ),
+    );
+    assert.equal(clock.pendingTimerCount(), 0);
+    assert.match(
+      String((socketAdapter.sentMessages[1].message.text as { content?: string })?.content ?? ''),
+      /最大.*上限|8/,
+    );
+
+    // === 场景 3：前导文本 + tool_calls -> HTTP 401 (aborted) ===
+    mcpMode = 'http_401';
+
+    socketAdapter.pushInbound({
+      type: 'event_callback',
+      event_id: 'evt-dangling-401',
+      event: {
+        type: 'message',
+        chat_type: 'single',
+        open_id: 'open_dangling_3',
+        account_id: 'acc_dangling_3',
+        msg_id: 'msg-dangling-401',
+        user_token: userToken,
+        text: '查一下过期日程',
+      },
+    });
+
+    await waitForCondition(() => socketAdapter.sentMessages.length === 3);
+    assert.equal(socketAdapter.streamPlaceholderCalls.length, 3);
+    const abortPlaceholderId = 'stream-msg-3';
+    await waitForCondition(() =>
+      socketAdapter.streamChunkCalls.some(
+        (c) => c.streamMsgId === abortPlaceholderId && c.status === 5,
+      ),
+    );
+    assert.equal(clock.pendingTimerCount(), 0);
+    assert.match(
+      String((socketAdapter.sentMessages[2].message.text as { content?: string })?.content ?? ''),
+      /401|过期/,
+    );
+  });
 });

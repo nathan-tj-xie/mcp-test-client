@@ -1,16 +1,38 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { ZodError } from 'zod';
 
 export class HttpError extends Error {
   readonly statusCode: number;
   readonly code: string;
+  readonly userMessage: string;
 
-  constructor(statusCode: number, message: string, code = 'HTTP_ERROR') {
+  constructor(
+    statusCode: number,
+    message: string,
+    code = 'HTTP_ERROR',
+    userMessage?: string,
+  ) {
     super(message);
     this.statusCode = statusCode;
     this.code = code;
+    this.userMessage = userMessage ?? message;
   }
+}
+
+/**
+ * 将 Zod 参数校验异常统一转换为 400 HttpError；非校验异常原样继续抛出
+ */
+export function rethrowValidation(error: unknown): never {
+  if (error instanceof ZodError) {
+    const first = error.issues[0];
+    const detail = first
+      ? `${first.path.join('.') || 'body'}: ${first.message}`
+      : 'Invalid request payload';
+    throw new HttpError(400, detail, 'VALIDATION_ERROR');
+  }
+  throw error;
 }
 
 export async function readJsonBody<T = unknown>(req: IncomingMessage, maxBytes = 2 * 1024 * 1024): Promise<T> {

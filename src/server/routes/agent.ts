@@ -1,6 +1,6 @@
-import { z, ZodError } from 'zod';
+import { z } from 'zod';
 import { AgentValidationError, type AgentService } from '../../agent/service.js';
-import { HttpError, readJsonBody, sendJson } from '../httpUtils.js';
+import { HttpError, readJsonBody, rethrowValidation, sendJson } from '../httpUtils.js';
 import type { Router } from '../router.js';
 
 const connectBodySchema = z
@@ -33,10 +33,7 @@ export function registerAgentRoutes(router: Router, agentService: AgentService):
       );
       profileId = parsed?.profileId;
     } catch (error) {
-      if (error instanceof ZodError) {
-        throw new HttpError(400, error.issues[0]?.message ?? 'Invalid request', 'VALIDATION_ERROR');
-      }
-      throw error;
+      rethrowValidation(error);
     }
 
     try {
@@ -45,10 +42,15 @@ export function registerAgentRoutes(router: Router, agentService: AgentService):
     } catch (error) {
       if (error instanceof AgentValidationError) {
         const statusCode = error.code === 'PROFILE_NOT_FOUND' ? 404 : 400;
-        throw new HttpError(statusCode, error.message, error.code);
+        throw new HttpError(statusCode, error.message, error.code, error.userMessage);
       }
       const message = error instanceof Error ? error.message : String(error);
-      throw new HttpError(502, `连接轻推消息代理失败：${message}`, 'SOCKET_CONNECT_FAILED');
+      throw new HttpError(
+        502,
+        `Failed to connect to Qingtui socket proxy: ${message}`,
+        'SOCKET_CONNECT_FAILED',
+        `连接轻推消息代理失败：${message}`,
+      );
     }
   });
 
@@ -63,10 +65,7 @@ export function registerAgentRoutes(router: Router, agentService: AgentService):
     try {
       patch = updateSettingsBodySchema.parse(rawBody);
     } catch (error) {
-      if (error instanceof ZodError) {
-        throw new HttpError(400, error.issues[0]?.message ?? 'Invalid settings', 'VALIDATION_ERROR');
-      }
-      throw error;
+      rethrowValidation(error);
     }
 
     const status = await agentService.updateSettings(patch);

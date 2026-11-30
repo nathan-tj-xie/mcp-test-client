@@ -365,10 +365,12 @@ export class ConfigStore {
     const snapshot = JSON.stringify(this.requireState(), null, 2);
     const task = this.writeQueue.then(async () => {
       const dir = path.dirname(this.filePath);
-      await fs.mkdir(dir, { recursive: true });
+      await fs.mkdir(dir, { recursive: true, mode: 0o700 });
       const tmpPath = `${this.filePath}.${process.pid}.${crypto.randomUUID()}.tmp`;
-      await fs.writeFile(tmpPath, `${snapshot}\n`, 'utf8');
+      await fs.writeFile(tmpPath, `${snapshot}\n`, { encoding: 'utf8', mode: 0o600 });
+      await fs.chmod(tmpPath, 0o600);
       await fs.rename(tmpPath, this.filePath);
+      await fs.chmod(this.filePath, 0o600);
     });
     this.writeQueue = task.catch(() => {
       // 保持队列可继续执行，错误由当前调用方接收

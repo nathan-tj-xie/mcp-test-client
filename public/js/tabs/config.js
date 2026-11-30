@@ -1,4 +1,5 @@
 import { api } from '../api.js';
+import { escapeAttr, escapeHtml } from '../utils.js';
 
 const PRESET_LABELS = {
   qa: 'QA',
@@ -109,7 +110,7 @@ export function createConfigTab(container, ctx) {
           <div class="editor-header">
             <div class="editor-title-block">
               <h2>${escapeHtml(profile.name)}</h2>
-              <p>所有配置与连接器令牌均持久化到本地忽略文件，重启后自动恢复</p>
+              <p>所有配置与连接器用户身份令牌均持久化到本地忽略文件，重启后自动恢复</p>
             </div>
             <div class="editor-actions">
               ${
@@ -354,7 +355,7 @@ export function createConfigTab(container, ctx) {
 
     const deleteBtn = container.querySelector('[data-action="delete-profile"]');
     deleteBtn?.addEventListener('click', async () => {
-      if (!window.confirm(`确定删除配置方案「${profile.name}」吗？该方案下保存的凭证与连接器令牌将一并移除。`)) {
+      if (!window.confirm(`确定删除配置方案「${profile.name}」吗？该方案下保存的凭证与连接器用户身份令牌将一并移除。`)) {
         return;
       }
       try {
@@ -436,17 +437,4 @@ export function createConfigTab(container, ctx) {
       render();
     },
   };
-}
-
-function escapeHtml(value) {
-  return String(value ?? '')
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;');
-}
-
-function escapeAttr(value) {
-  return escapeHtml(value);
 }

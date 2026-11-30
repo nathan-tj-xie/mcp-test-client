@@ -1229,4 +1229,242 @@ describe('测试智能体：IM 补授权挂起与 mcp_auth_result 自动续答',
     const apiJsText = await apiJsRes.text();
     assert.ok(apiJsText.includes('/api/agent/pending-auth'));
   });
+
+  it('回归测试：单轮多工具挂起时部分 APPROVED 缺 user_token 须补写失败 tool 消息，确保其余工具续答满足 OpenAI assistant.tool_calls -> tool 完整序列', async () => {
+    const currentTime = Date.UTC(2026, 4, 2, 15, 0, 0);
+    const initialToken = createUnsignedJwt({
+      sub: 'open_user_multi_notok',
+      identity: 'user',
+      entry: 'im',
+      app_id: 'assistant_auth_01',
+      domain_id: 'domain_01',
+      iat: Math.floor(currentTime / 1000),
+      exp: Math.floor(currentTime / 1000) + 600,
+    });
+    const tokenB = createUnsignedJwt({
+      sub: 'open_user_multi_notok',
+      identity: 'user',
+      entry: 'im',
+      app_id: 'assistant_auth_01',
+      domain_id: 'domain_01',
+      scope: 'tool_b:read',
+      iat: Math.floor(currentTime / 1000) + 20,
+      exp: Math.floor(currentTime / 1000) + 620,
+    });
+
+    const mcpStub = await startStubMcpServer({
+      tools: [
+        {
+          name: 'tool_a',
+          description: '工具 A',
+          inputSchema: { q: z.string() },
+          handler: async () => ({
+            isError: true,
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify({
+                  error_code: 'USER_NOT_AUTHORIZED',
+                  message: 'Missing tool_a:read',
+                  request_id: 'req_multi_a',
+                  missing_permissions: ['tool_a:read'],
+                  auth_url: 'https://qaqtopen.qingtui.com/auth/req_multi_a',
+                  auth_message: '请授权工具 A：https://qaqtopen.qingtui.com/auth/req_multi_a',
+                }),
+              },
+            ],
+          }),
+        },
+        {
+          name: 'tool_b',
+          description: '工具 B',
+          inputSchema: { q: z.string() },
+          handler: async (_args, ctx) => {
+            if (ctx.authorization === `Bearer ${tokenB}`) {
+              return {
+                content: [{ type: 'text', text: JSON.stringify({ tool: 'B', result: 'ok-b' }) }],
+              };
+            }
+            return {
+              isError: true,
+              content: [
+                {
+                  type: 'text',
+                  text: JSON.stringify({
+                    error_code: 'USER_NOT_AUTHORIZED',
+                    message: 'Missing tool_b:read',
+                    request_id: 'req_multi_b',
+                    missing_permissions: ['tool_b:read'],
+                    auth_url: 'https://qaqtopen.qingtui.com/auth/req_multi_b',
+                    auth_message: '请授权工具 B：https://qaqtopen.qingtui.com/auth/req_multi_b',
+                  }),
+                },
+              ],
+            };
+          },
+        },
+      ],
+    });
+    stubServers.push(mcpStub);
+
+    const llmRequests: Array<
+      Array<{ role: string; tool_call_id?: string; content?: string | null }>
+    > = [];
+    const openaiStub = await startStubHttpServer((req, res, bodyText) => {
+      if (req.method === 'POST' && req.url === '/v1/chat/completions') {
+        const parsed = JSON.parse(bodyText) as {
+          model: string;
+          messages: Array<{
+            role: string;
+            tool_call_id?: string;
+            content?: string | null;
+            tool_calls?: Array<{ id: string }>;
+          }>;
+        };
+        llmRequests.push(parsed.messages);
+
+        if (llmRequests.length === 1) {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              id: 'chatcmpl-multi-notok-1',
+              model: parsed.model,
+              choices: [
+                {
+                  index: 0,
+                  finish_reason: 'tool_calls',
+                  message: {
+                    role: 'assistant',
+                    content: null,
+                    tool_calls: [
+                      {
+                        id: 'call_multi_a',
+                        type: 'function',
+                        function: { name: 'tool_a', arguments: '{"q":"a"}' },
+                      },
+                      {
+                        id: 'call_multi_b',
+                        type: 'function',
+                        function: { name: 'tool_b', arguments: '{"q":"b"}' },
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+          );
+          return;
+        }
+
+        // 校验 OpenAI 协议约束：assistant.tool_calls 中每个 id 都必须有紧随其后的对应 tool 消息
+        const toolIds = parsed.messages
+          .filter((m) => m.role === 'tool')
+          .map((m) => m.tool_call_id);
+        if (toolIds.length !== 2 || toolIds[0] !== 'call_multi_a' || toolIds[1] !== 'call_multi_b') {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              error: {
+                message: `Missing tool_call_ids in messages: got [${toolIds.join(', ')}]`,
+              },
+            }),
+          );
+          return;
+        }
+
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            id: 'chatcmpl-multi-notok-2',
+            model: parsed.model,
+            choices: [
+              {
+                index: 0,
+                finish_reason: 'stop',
+                message: {
+                  role: 'assistant',
+                  content: '工具 B 查询成功（ok-b），工具 A 因授权事件缺少 user_token 未能获取结果。',
+                },
+              },
+            ],
+          }),
+        );
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    stubServers.push(openaiStub);
+
+    const { baseUrl, socketAdapter } = await setupConnectedApp({
+      mcpEndpoint: mcpStub.endpoint,
+      llmBaseUrl: `${openaiStub.baseUrl}/v1`,
+      now: () => currentTime,
+    });
+
+    // 1. 触发单轮双工具同时挂起
+    socketAdapter.pushInbound({
+      type: 'event_callback',
+      event_id: 'evt_multi_notok_q1',
+      event: {
+        type: 'message',
+        chat_type: 'single',
+        open_id: 'open_user_multi_notok',
+        msg_id: 'msg_multi_notok_1',
+        text: '同时查询 A 和 B',
+        user_token: initialToken,
+      },
+    });
+    await waitForCondition(() => socketAdapter.sentMessages.length === 2);
+
+    // 2. tool_a 收到 APPROVED 但省略 user_token
+    socketAdapter.pushInbound({
+      type: 'event_callback',
+      event_id: 'evt_multi_notok_cb_a',
+      event: {
+        type: 'mcp_auth_result',
+        event_id: 'evt_multi_notok_q1',
+        request_id: 'req_multi_a',
+        status: 'APPROVED',
+        granted_permissions: ['tool_a:read'],
+        granted_tool_codes: ['tool_a'],
+        // 故意省略 user_token
+      },
+    });
+    await waitForCondition(() => socketAdapter.sentMessages.length === 3);
+
+    // 3. tool_b 收到 APPROVED 且携带重签 user_token -> 应完整拼装 [call_multi_a, call_multi_b] 续答
+    socketAdapter.pushInbound({
+      type: 'event_callback',
+      event_id: 'evt_multi_notok_cb_b',
+      event: {
+        type: 'mcp_auth_result',
+        event_id: 'evt_multi_notok_q1',
+        request_id: 'req_multi_b',
+        status: 'APPROVED',
+        granted_permissions: ['tool_b:read'],
+        granted_tool_codes: ['tool_b'],
+        user_token: tokenB,
+      },
+    });
+    await waitForCondition(() => socketAdapter.sentMessages.length === 4);
+
+    assert.equal(llmRequests.length, 2);
+    const secondRoundTools = llmRequests[1].filter((m) => m.role === 'tool');
+    assert.deepEqual(
+      secondRoundTools.map((m) => m.tool_call_id),
+      ['call_multi_a', 'call_multi_b'],
+    );
+    assert.match(String(secondRoundTools[0].content ?? ''), /MISSING_REISSUED_USER_TOKEN|user_token/);
+    assert.match(String(secondRoundTools[1].content ?? ''), /ok-b/);
+
+    const finalReply = String(
+      (socketAdapter.sentMessages[3].message.text as { content: string }).content,
+    );
+    assert.ok(finalReply.includes('ok-b'));
+
+    const pendingFinal = (await (await fetch(`${baseUrl}/api/agent/pending-auth`)).json()) as {
+      pendingAuthRequests: unknown[];
+    };
+    assert.equal(pendingFinal.pendingAuthRequests.length, 0);
+  });
 });

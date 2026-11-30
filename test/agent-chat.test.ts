@@ -995,4 +995,67 @@ describe('测试智能体：轻推长连接与 OpenAI 基础对话', () => {
     await waitForCondition(() => socketAdapter.sentMessages.length === 5);
     assert.equal(llmCallCount, 5);
   });
+
+  it('回归测试：删除当前已连接的激活配置方案时应自动断开旧助理长连接并切换到剩余方案', async () => {
+    const { baseUrl, socketAdapter, activeProfile } = await setupApp();
+
+    // 配置第一个方案并建立长连接
+    const updateRes = await fetch(`${baseUrl}/api/config/profiles/${activeProfile.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        assistant: { appid: 'assistant-del-001', appsecret: 'secret-del-001' },
+        endpoints: {
+          socketUrl: 'https://proxy.qa.example.com',
+          openApiBaseUrl: 'https://open.qa.example.com',
+        },
+      }),
+    });
+    assert.equal(updateRes.status, 200);
+
+    // 创建第二个方案（不激活）
+    const createRes = await fetch(`${baseUrl}/api/config/profiles`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: '备选助理方案',
+        preset: 'custom',
+        assistant: { appid: 'assistant-del-002', appsecret: 'secret-del-002' },
+        endpoints: {
+          socketUrl: 'https://proxy2.qa.example.com',
+          openApiBaseUrl: 'https://open2.qa.example.com',
+        },
+      }),
+    });
+    assert.equal(createRes.status, 201);
+    const { profile: secondProfile } = (await createRes.json()) as {
+      profile: { id: string };
+    };
+
+    // 连接当前激活方案
+    const connectRes = await fetch(`${baseUrl}/api/agent/connect`, { method: 'POST' });
+    assert.equal(connectRes.status, 200);
+    assert.equal(socketAdapter.disconnectCount, 0);
+
+    // 删除当前正在连接中的激活方案
+    const deleteRes = await fetch(`${baseUrl}/api/config/profiles/${activeProfile.id}`, {
+      method: 'DELETE',
+    });
+    assert.equal(deleteRes.status, 200);
+    const deleteBody = (await deleteRes.json()) as {
+      deleted: boolean;
+      activeProfileId: string;
+    };
+    assert.equal(deleteBody.deleted, true);
+    assert.equal(deleteBody.activeProfileId, secondProfile.id);
+
+    // 旧长连接必须已断开，状态应归属新方案且处于 disconnected
+    assert.equal(socketAdapter.disconnectCount, 1);
+    const afterDeleteStatus = (await (await fetch(`${baseUrl}/api/agent/status`)).json()) as {
+      connection: { status: string; appid: string; profileId: string };
+    };
+    assert.equal(afterDeleteStatus.connection.status, 'disconnected');
+    assert.equal(afterDeleteStatus.connection.profileId, secondProfile.id);
+    assert.equal(afterDeleteStatus.connection.appid, 'assistant-del-002');
+  });
 });

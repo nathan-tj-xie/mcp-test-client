@@ -44,6 +44,7 @@ export interface StreamPlaceholderRequest {
 export interface StreamPlaceholderResponse {
   ok: boolean;
   streamMsgId: string | null;
+  streamAppMsgId?: string | null;
   rawResponse: QingtuiProxyResponse | null;
   errorMessage: string | null;
 }
@@ -55,6 +56,7 @@ export type QingtuiStreamChunkStatus = 1 | 2 | 5;
 export interface StreamChunkRequest {
   chatType: '5';
   streamMsgId: string;
+  streamAppMsgId?: string | null;
   questionMsgId: string;
   senderAccountId: string;
   toUser?: string;
@@ -271,14 +273,15 @@ export class RealQingtuiSocketAdapter implements QingtuiSocketAdapter {
   }
 
   async streamPlaceholder(request: StreamPlaceholderRequest): Promise<StreamPlaceholderResponse> {
+    // 对齐 app-qingtui-msg-proxy / openclaw-nudge 真实流式占位契约
     const payload: QingtuiOutboundMessage = {
       type: 'streamPlaceholder',
       sendType: 'single',
       message: {
         chatType: request.chatType,
-        msg_id: request.questionMsgId,
-        account_id: request.senderAccountId,
-        ...(request.toUser ? { to_user: request.toUser } : {}),
+        launchMsgId: request.questionMsgId,
+        launchAccountId: request.senderAccountId,
+        toObjectId: request.toUser ?? request.senderAccountId,
       },
     };
 
@@ -288,15 +291,18 @@ export class RealQingtuiSocketAdapter implements QingtuiSocketAdapter {
         return {
           ok: false,
           streamMsgId: null,
+          streamAppMsgId: null,
           rawResponse: response,
           errorMessage: formatProxyError(response),
         };
       }
       const streamMsgId = extractStreamMsgId(response.data);
+      const streamAppMsgId = extractStreamAppMsgId(response.data);
       if (!streamMsgId) {
         return {
           ok: false,
           streamMsgId: null,
+          streamAppMsgId: null,
           rawResponse: response,
           errorMessage: 'streamPlaceholder response missing stream message id',
         };
@@ -304,6 +310,7 @@ export class RealQingtuiSocketAdapter implements QingtuiSocketAdapter {
       return {
         ok: true,
         streamMsgId,
+        streamAppMsgId,
         rawResponse: response,
         errorMessage: null,
       };
@@ -311,6 +318,7 @@ export class RealQingtuiSocketAdapter implements QingtuiSocketAdapter {
       return {
         ok: false,
         streamMsgId: null,
+        streamAppMsgId: null,
         rawResponse: null,
         errorMessage: error instanceof Error ? error.message : String(error),
       };
@@ -318,18 +326,19 @@ export class RealQingtuiSocketAdapter implements QingtuiSocketAdapter {
   }
 
   async sendStreamChunk(request: StreamChunkRequest): Promise<StreamChunkResponse> {
+    // 对齐 app-qingtui-msg-proxy / openclaw-nudge 真实流式分片契约（type: "stream"）
     const payload: QingtuiOutboundMessage = {
-      type: 'streamChunk',
+      type: 'stream',
       sendType: 'single',
+      options: { sendType: 'single' },
       message: {
-        chatType: request.chatType,
-        msg_id: request.streamMsgId,
-        ref_msg_id: request.questionMsgId,
-        account_id: request.senderAccountId,
-        ...(request.toUser ? { to_user: request.toUser } : {}),
-        content: request.delta,
+        toUser: request.toUser ?? request.senderAccountId,
         status: request.status,
-        seq: request.seq,
+        placeholderMsgId: request.streamMsgId,
+        placeholderAppMsgId: request.streamAppMsgId ?? '',
+        launchMsgId: request.questionMsgId,
+        launchAccountId: request.senderAccountId,
+        message: request.delta,
       },
     };
 
@@ -405,6 +414,18 @@ function formatProxyError(response: QingtuiProxyResponse): string {
       : response.error.errmsg;
   }
   return 'Proxy returned success: false';
+}
+
+function extractStreamAppMsgId(data: unknown): string | null {
+  if (!data || typeof data !== 'object') return null;
+  const record = data as Record<string, unknown>;
+  const candidates = [record.appMsgId, record.app_msg_id, record.placeholderAppMsgId];
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string' && candidate.trim()) {
+      return candidate.trim();
+    }
+  }
+  return null;
 }
 
 function extractStreamMsgId(data: unknown): string | null {

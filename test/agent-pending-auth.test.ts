@@ -247,8 +247,8 @@ describe('测试智能体：IM 补授权挂起与 mcp_auth_result 自动续答',
     assert.equal(authReply.type, 'ref');
     assert.equal(authReply.sendType, 'channel');
     assert.equal(authReply.message.channel_id, 'ch_proj_01');
-    assert.equal(authReply.message.ref_msg_id, 'msg_q_group_01');
-    assert.equal((authReply.message.text as { content: string }).content, authMessage);
+    assert.equal((authReply.message.message as { ref_msg_id?: string }).ref_msg_id, 'msg_q_group_01');
+    assert.equal((authReply.message.message as { content: string }).content, authMessage);
 
     // 1b. 验证控制台状态接口展示挂起中的授权请求（含原 event_id、工具名与 2 小时 TTL）
     const statusBefore = (await (await fetch(`${baseUrl}/api/agent/status`)).json()) as {
@@ -299,8 +299,8 @@ describe('测试智能体：IM 补授权挂起与 mcp_auth_result 自动续答',
     assert.equal(finalReply.type, 'ref');
     assert.equal(finalReply.sendType, 'channel');
     assert.equal(finalReply.message.channel_id, 'ch_proj_01');
-    assert.equal(finalReply.message.ref_msg_id, 'msg_q_group_01');
-    assert.ok(String((finalReply.message.text as { content: string }).content).includes('架构评审会'));
+    assert.equal((finalReply.message.message as { ref_msg_id?: string }).ref_msg_id, 'msg_q_group_01');
+    assert.ok(String((finalReply.message.message as { content: string }).content).includes('架构评审会'));
 
     // 2c. 验证挂起项已清理且会话历史已记录完成轮次
     const statusAfter = (await (await fetch(`${baseUrl}/api/agent/status`)).json()) as {
@@ -583,11 +583,11 @@ describe('测试智能体：IM 补授权挂起与 mcp_auth_result 自动续答',
 
     await waitForCondition(() => socketAdapter.sentMessages.length === 2);
     assert.equal(
-      (socketAdapter.sentMessages[0].message.text as { content: string }).content,
+      (socketAdapter.sentMessages[0].message.message as { content: string }).content,
       '请授权工具 A：https://qaqtopen.qingtui.com/auth/req_a',
     );
     assert.equal(
-      (socketAdapter.sentMessages[1].message.text as { content: string }).content,
+      (socketAdapter.sentMessages[1].message.message as { content: string }).content,
       '请授权工具 B：https://qaqtopen.qingtui.com/auth/req_b',
     );
 
@@ -641,7 +641,7 @@ describe('测试智能体：IM 补授权挂起与 mcp_auth_result 自动续答',
 
     await waitForCondition(() => socketAdapter.sentMessages.length === 3);
     assert.equal(
-      (socketAdapter.sentMessages[2].message.text as { content: string }).content,
+      (socketAdapter.sentMessages[2].message.message as { content: string }).content,
       '请授权工具 C：https://qaqtopen.qingtui.com/auth/req_c',
     );
 
@@ -676,7 +676,7 @@ describe('测试智能体：IM 补授权挂起与 mcp_auth_result 自动续答',
     });
 
     await waitForCondition(() => socketAdapter.sentMessages.length === 4);
-    const finalText = String((socketAdapter.sentMessages[3].message.text as { content: string }).content);
+    const finalText = String((socketAdapter.sentMessages[3].message.message as { content: string }).content);
     assert.ok(finalText.includes('"tool":"A"'));
     assert.ok(finalText.includes('"tool":"B"'));
     assert.ok(finalText.includes('"tool":"C"'));
@@ -837,7 +837,7 @@ describe('测试智能体：IM 补授权挂起与 mcp_auth_result 自动续答',
     assert.ok(llmToolContents[0].includes('DENIED'));
 
     // 礼貌说明已发回原会话
-    const reply = String((socketAdapter.sentMessages[1].message.text as { content: string }).content);
+    const reply = String((socketAdapter.sentMessages[1].message.message as { content: string }).content);
     assert.ok(reply.includes('拒绝授权'));
 
     // 挂起项已清理
@@ -1134,8 +1134,8 @@ describe('测试智能体：IM 补授权挂起与 mcp_auth_result 自动续答',
     assert.equal(mcpStub.toolCalls.length, 1);
     const warnReply = socketAdapter.sentMessages[1];
     assert.equal(warnReply.type, 'ref');
-    assert.equal(warnReply.message.ref_msg_id, 'msg_notok_01');
-    const warnReplyText = String((warnReply.message.text as { content: string }).content);
+    assert.equal((warnReply.message.message as { ref_msg_id?: string }).ref_msg_id, 'msg_notok_01');
+    const warnReplyText = String((warnReply.message.message as { content: string }).content);
     assert.ok(warnReplyText.includes('user_token'));
     assert.ok(warnReplyText.includes('无法'));
 
@@ -1458,7 +1458,7 @@ describe('测试智能体：IM 补授权挂起与 mcp_auth_result 自动续答',
     assert.match(String(secondRoundTools[1].content ?? ''), /ok-b/);
 
     const finalReply = String(
-      (socketAdapter.sentMessages[3].message.text as { content: string }).content,
+      (socketAdapter.sentMessages[3].message.message as { content: string }).content,
     );
     assert.ok(finalReply.includes('ok-b'));
 

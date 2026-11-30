@@ -20,9 +20,10 @@ export interface OutboundSendResult {
 }
 
 /**
- * 构造轻推文本出站消息：
- * - 单聊：sendType: 'single', type: 'text', message.to_user
- * - 群聊：携带 msgId 时自动走引用回复 type: 'ref' (ref_msg_id)，否则回退群文本消息
+ * 构造轻推文本出站消息（对齐 app-qingtui-msg-proxy / openclaw-nudge 真实契约）：
+ * - 单聊：sendType: 'single', type: 'text', message: { to_user, message: { content } }
+ * - 群聊：携带 msgId 时自动走引用回复 type: 'ref'，message: { channel_id, message: { ref_msg_id, content } }；
+ *         否则回退群文本 type: 'text'，message: { channel_id, message: { content } }
  */
 export function buildTextReplyPayload(target: ReplyTarget, content: string): QingtuiOutboundMessage {
   if (target.chatType === 'group') {
@@ -35,8 +36,10 @@ export function buildTextReplyPayload(target: ReplyTarget, content: string): Qin
         sendType: 'channel',
         message: {
           channel_id: target.channelId,
-          ref_msg_id: target.msgId,
-          text: { content },
+          message: {
+            ref_msg_id: target.msgId,
+            content,
+          },
         },
       };
     }
@@ -45,7 +48,7 @@ export function buildTextReplyPayload(target: ReplyTarget, content: string): Qin
       sendType: 'channel',
       message: {
         channel_id: target.channelId,
-        text: { content },
+        message: { content },
       },
     };
   }
@@ -55,7 +58,7 @@ export function buildTextReplyPayload(target: ReplyTarget, content: string): Qin
     sendType: 'single',
     message: {
       to_user: target.openId ?? target.senderId,
-      text: { content },
+      message: { content },
     },
   };
 }

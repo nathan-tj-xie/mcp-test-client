@@ -20,6 +20,25 @@ export class LlmClientError extends Error {
   }
 }
 
+export function formatFetchErrorDetail(error: unknown): string {
+  if (!(error instanceof Error)) {
+    return String(error);
+  }
+  const cause = (error as Error & { cause?: unknown }).cause;
+  if (!cause) {
+    return error.message;
+  }
+  if (cause instanceof Error) {
+    const code = (cause as Error & { code?: unknown }).code;
+    const causeText =
+      typeof code === 'string' && code && !cause.message.includes(code)
+        ? `${code}: ${cause.message}`
+        : cause.message;
+    return causeText ? `${error.message} (${causeText})` : error.message;
+  }
+  return `${error.message} (${String(cause)})`;
+}
+
 export function resolveChatCompletionsUrl(baseUrl: string): string {
   const trimmed = baseUrl.trim().replace(/\/+$/, '');
   if (!trimmed) {
@@ -154,8 +173,7 @@ export class OpenAiCompatibleClient {
       if (error instanceof LlmClientError) {
         throw error;
       }
-      const message = error instanceof Error ? error.message : String(error);
-      throw new LlmClientError(`OpenAI API request failed: ${message}`);
+      throw new LlmClientError(`OpenAI API request failed: ${formatFetchErrorDetail(error)}`);
     } finally {
       clearTimeout(timer);
       if (signal) {

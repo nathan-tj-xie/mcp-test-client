@@ -332,7 +332,7 @@ describe('测试智能体：轻推长连接与 OpenAI 基础对话', () => {
     assert.equal(directAlice.type, 'text');
     assert.deepEqual(directAlice.message, {
       to_user: 'open-alice',
-      text: { content: '模型回复：你好，单聊测试' },
+      message: { content: '模型回复：你好，单聊测试' },
     });
 
     const directBob = socketAdapter.sentMessages.find(
@@ -342,7 +342,7 @@ describe('测试智能体：轻推长连接与 OpenAI 基础对话', () => {
     assert.equal(directBob.type, 'text');
     assert.deepEqual(directBob.message, {
       to_user: 'acc-bob',
-      text: { content: '模型回复：仅带 account_id 的消息' },
+      message: { content: '模型回复：仅带 account_id 的消息' },
     });
 
     const groupCharlie = socketAdapter.sentMessages.find((m) => m.sendType === 'channel');
@@ -350,8 +350,10 @@ describe('测试智能体：轻推长连接与 OpenAI 基础对话', () => {
     assert.equal(groupCharlie.type, 'ref');
     assert.deepEqual(groupCharlie.message, {
       channel_id: 'ch-200',
-      ref_msg_id: 'msg-g-200',
-      text: { content: '模型回复：群里查一下进度' },
+      message: {
+        ref_msg_id: 'msg-g-200',
+        content: '模型回复：群里查一下进度',
+      },
     });
 
     // 验证全链路观测记录了 inbound、llm、outbound 事件，且不泄露 apiKey
@@ -625,7 +627,7 @@ describe('测试智能体：轻推长连接与 OpenAI 基础对话', () => {
     const resetReply = socketAdapter.sentMessages[4];
     assert.equal(resetReply.type, 'ref');
     assert.equal(resetReply.sendType, 'channel');
-    assert.equal(resetReply.message.ref_msg_id, 'msg-ga-reset');
+    assert.equal((resetReply.message.message as { ref_msg_id?: string }).ref_msg_id, 'msg-ga-reset');
 
     // Alice 单聊记忆不受群内 /reset 影响
     const sessionsRes = await fetch(`${baseUrl}/api/agent/sessions`);

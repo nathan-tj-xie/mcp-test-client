@@ -220,7 +220,7 @@ describe('测试智能体：轻推 MCP 工具调用与身份模式切换', () =>
     // 确认回复送回单聊
     const directReply = socketAdapter.sentMessages[0];
     assert.equal(directReply.sendType, 'single');
-    assert.ok(String((directReply.message.text as { content: string }).content).includes('需求评审'));
+    assert.ok(String((directReply.message.message as { content: string }).content).includes('需求评审'));
 
     // 2. 群聊 @助理 携带 event.user_token：在用户身份下绝不透传 _meta["qingtui/channel_id"]
     socketAdapter.pushInbound({
@@ -807,7 +807,7 @@ describe('测试智能体：轻推 MCP 工具调用与身份模式切换', () =>
     );
     assert.deepEqual(mcpStub.toolCalls[1].arguments, { empId: 'E-alice' });
     assert.ok(
-      String((socketAdapter.sentMessages[0].message.text as { content: string }).content).includes(
+      String((socketAdapter.sentMessages[0].message.message as { content: string }).content).includes(
         '提交周报',
       ),
     );
@@ -831,7 +831,7 @@ describe('测试智能体：轻推 MCP 工具调用与身份模式切换', () =>
     assert.equal(loopLlmCalls, 8);
     assert.equal(mcpStub.toolCalls.length - toolCountBeforeInf, 8);
     const limitReply = String(
-      (socketAdapter.sentMessages[1].message.text as { content: string }).content,
+      (socketAdapter.sentMessages[1].message.message as { content: string }).content,
     );
     assert.ok(limitReply.includes('8'));
 
@@ -1015,7 +1015,7 @@ describe('测试智能体：轻推 MCP 工具调用与身份模式切换', () =>
     });
     await waitForCondition(() => socketAdapter.sentMessages.length === 1);
     assert.ok(
-      String((socketAdapter.sentMessages[0].message.text as { content: string }).content).includes(
+      String((socketAdapter.sentMessages[0].message.message as { content: string }).content).includes(
         'RATE_LIMITED',
       ),
     );
@@ -1086,7 +1086,7 @@ describe('测试智能体：轻推 MCP 工具调用与身份模式切换', () =>
     await waitForCondition(() => socketAdapter.sentMessages.length === 3);
     assert.equal(llmCalls, llmCallsBefore401List, 'tools/list 返回 401 时不应继续调用大模型');
     const list401Reply = String(
-      (socketAdapter.sentMessages[2].message.text as { content: string }).content,
+      (socketAdapter.sentMessages[2].message.message as { content: string }).content,
     );
     assert.ok(list401Reply.includes('过期') || list401Reply.includes('401'));
     assert.ok(list401Reply.includes('重新'));
@@ -1116,7 +1116,7 @@ describe('测试智能体：轻推 MCP 工具调用与身份模式切换', () =>
     });
     await waitForCondition(() => socketAdapter.sentMessages.length === 4);
     const call401Reply = String(
-      (socketAdapter.sentMessages[3].message.text as { content: string }).content,
+      (socketAdapter.sentMessages[3].message.message as { content: string }).content,
     );
     assert.ok(call401Reply.includes('过期') || call401Reply.includes('401'));
     assert.ok(call401Reply.includes('重新'));

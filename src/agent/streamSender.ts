@@ -109,6 +109,7 @@ export class QingtuiStreamSender {
   private state: StreamSenderState = 'idle';
   private startPromise: Promise<boolean> | null = null;
   private streamMsgId: string | null = null;
+  private streamAppMsgId: string | null = null;
   private pendingDelta = '';
   private accumulatedText = '';
   private seq = 0;
@@ -352,6 +353,7 @@ export class QingtuiStreamSender {
       }
 
       this.streamMsgId = response.streamMsgId;
+      this.streamAppMsgId = response.streamAppMsgId ?? null;
       this.state = 'active';
       this.resetKeepAliveTimer();
 
@@ -420,6 +422,7 @@ export class QingtuiStreamSender {
       const chunkRequest: StreamChunkRequest = {
         chatType: '5',
         streamMsgId: this.streamMsgId,
+        ...(this.streamAppMsgId ? { streamAppMsgId: this.streamAppMsgId } : {}),
         questionMsgId: this.questionMsgId,
         senderAccountId: this.senderAccountId,
         ...(this.toUser ? { toUser: this.toUser } : {}),
@@ -551,6 +554,7 @@ export class QingtuiStreamSender {
     const errorRequest: StreamChunkRequest = {
       chatType: '5',
       streamMsgId: this.streamMsgId,
+      ...(this.streamAppMsgId ? { streamAppMsgId: this.streamAppMsgId } : {}),
       questionMsgId: this.questionMsgId,
       senderAccountId: this.senderAccountId,
       ...(this.toUser ? { toUser: this.toUser } : {}),

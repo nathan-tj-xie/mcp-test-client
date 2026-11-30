@@ -1,4 +1,8 @@
-import { LlmClientError, resolveChatCompletionsUrl } from './client.js';
+import {
+  formatFetchErrorDetail,
+  LlmClientError,
+  resolveChatCompletionsUrl,
+} from './client.js';
 import type {
   ChatCompletionRequest,
   ChatCompletionResult,
@@ -258,8 +262,7 @@ export async function executeStreamingChatCompletion(
     if (error instanceof LlmClientError) {
       throw error;
     }
-    const message = error instanceof Error ? error.message : String(error);
-    throw new LlmClientError(`OpenAI streaming API request failed: ${message}`);
+    throw new LlmClientError(`OpenAI streaming API request failed: ${formatFetchErrorDetail(error)}`);
   } finally {
     clearTimeout(timer);
     if (signal) {

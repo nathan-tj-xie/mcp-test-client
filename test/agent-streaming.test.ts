@@ -733,7 +733,7 @@ describe('测试智能体：单聊流式回复支持', () => {
     assert.equal(socketAdapter.sentMessages[0].sendType, 'single');
     assert.deepEqual(socketAdapter.sentMessages[0].message, {
       to_user: 'open_err_1',
-      text: { content: '占位失败时的完整回退文本' },
+      message: { content: '占位失败时的完整回退文本' },
     });
     assert.equal(clock.pendingTimerCount(), 0);
 
@@ -763,7 +763,7 @@ describe('测试智能体：单聊流式回复支持', () => {
     // 同时自动回退为普通文本回复告知失败
     assert.equal(socketAdapter.sentMessages[1].type, 'text');
     assert.match(
-      String((socketAdapter.sentMessages[1].message.text as { content?: string })?.content ?? ''),
+      String((socketAdapter.sentMessages[1].message.message as { content?: string })?.content ?? ''),
       /upstream model overloaded/,
     );
     assert.equal(clock.pendingTimerCount(), 0);
@@ -1017,7 +1017,7 @@ describe('测试智能体：单聊流式回复支持', () => {
     );
     assert.equal(clock.pendingTimerCount(), 0);
     assert.match(
-      String((socketAdapter.sentMessages[0].message.text as { content?: string })?.content ?? ''),
+      String((socketAdapter.sentMessages[0].message.message as { content?: string })?.content ?? ''),
       /授权链接/,
     );
 
@@ -1047,7 +1047,7 @@ describe('测试智能体：单聊流式回复支持', () => {
     );
     assert.equal(clock.pendingTimerCount(), 0);
     assert.match(
-      String((socketAdapter.sentMessages[1].message.text as { content?: string })?.content ?? ''),
+      String((socketAdapter.sentMessages[1].message.message as { content?: string })?.content ?? ''),
       /最大.*上限|8/,
     );
 
@@ -1078,7 +1078,7 @@ describe('测试智能体：单聊流式回复支持', () => {
     );
     assert.equal(clock.pendingTimerCount(), 0);
     assert.match(
-      String((socketAdapter.sentMessages[2].message.text as { content?: string })?.content ?? ''),
+      String((socketAdapter.sentMessages[2].message.message as { content?: string })?.content ?? ''),
       /401|过期/,
     );
   });

@@ -884,6 +884,7 @@ details.optional-overrides[open] summary {
 
 /* 全链路实时观测面板 */
 .obs-header {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -927,6 +928,7 @@ details.optional-overrides[open] summary {
 }
 
 .obs-filters {
+  flex-shrink: 0;
   padding: 10px 12px;
   border-bottom: 1px solid var(--border-hairline);
   display: flex;
@@ -985,6 +987,7 @@ details.optional-overrides[open] summary {
 }
 
 .obs-item {
+  flex-shrink: 0;
   border: 1px solid var(--border-hairline);
   border-radius: var(--radius-sm);
   background-color: var(--bg-surface);
@@ -1611,6 +1614,7 @@ details.optional-overrides[open] summary {
 }
 
 .mcp-tool-item {
+  flex-shrink: 0;
   width: 100%;
   text-align: left;
   padding: 9px 10px;
@@ -2011,6 +2015,7 @@ details.optional-overrides[open] summary {
 }
 
 .chat-msg {
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
   gap: 10px;

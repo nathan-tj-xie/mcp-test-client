@@ -9,7 +9,7 @@ export const ENVIRONMENT_PRESETS: Record<EnvironmentPresetKey, EnvironmentPreset
       socketUrl: 'https://qaqtopen.qingtui.com',
       openApiBaseUrl: 'https://qaqtopen.qingtui.com',
       oauthIssuer: 'https://qaqtopen.qingtui.com/oauth-login',
-      mcpEndpoint: 'https://qaqtai.qingtui.com/mcp',
+      mcpEndpoint: 'https://qaqtai.qingtui.com/v2/mcp',
     },
   },
   prod: {
@@ -20,7 +20,7 @@ export const ENVIRONMENT_PRESETS: Record<EnvironmentPresetKey, EnvironmentPreset
       socketUrl: 'https://open.qingtui.com',
       openApiBaseUrl: 'https://open.qingtui.com',
       oauthIssuer: 'https://open.qingtui.com/oauth-login',
-      mcpEndpoint: 'https://ai.qingtui.com/mcp',
+      mcpEndpoint: 'https://ai.qingtui.com/v2/mcp',
     },
   },
   custom: {

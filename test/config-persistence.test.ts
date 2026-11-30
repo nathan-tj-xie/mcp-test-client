@@ -52,7 +52,7 @@ describe('配置持久化、环境预设与多方案管理', () => {
       assert.equal(qaPreset.endpoints.socketUrl, 'https://qaqtopen.qingtui.com');
       assert.equal(qaPreset.endpoints.openApiBaseUrl, 'https://qaqtopen.qingtui.com');
       assert.equal(qaPreset.endpoints.oauthIssuer, 'https://qaqtopen.qingtui.com/oauth-login');
-      assert.equal(qaPreset.endpoints.mcpEndpoint, 'https://qaqtai.qingtui.com/mcp');
+      assert.equal(qaPreset.endpoints.mcpEndpoint, 'https://qaqtai.qingtui.com/v2/mcp');
 
       const prodPreset = presetsBody.presets.find((p) => p.key === 'prod')!;
       assert.equal(prodPreset.label, '生产');
@@ -66,7 +66,7 @@ describe('配置持久化、环境预设与多方案管理', () => {
       assert.equal(configBody.profiles[0].preset, 'qa');
       assert.equal(
         configBody.profiles[0].endpoints.mcpEndpoint,
-        'https://qaqtai.qingtui.com/mcp',
+        'https://qaqtai.qingtui.com/v2/mcp',
       );
     } finally {
       await app.close();
@@ -142,8 +142,8 @@ describe('配置持久化、环境预设与多方案管理', () => {
       assert.equal(applyQaRes.status, 200);
       const appliedQa = (await applyQaRes.json()) as { profile: ProfileConfig };
       assert.equal(appliedQa.profile.preset, 'qa');
-      assert.equal(appliedQa.profile.endpoints.mcpEndpoint, 'https://qaqtai.qingtui.com/mcp');
-      assert.equal(appliedQa.profile.sourceClient.resource, 'https://qaqtai.qingtui.com/mcp');
+      assert.equal(appliedQa.profile.endpoints.mcpEndpoint, 'https://qaqtai.qingtui.com/v2/mcp');
+      assert.equal(appliedQa.profile.sourceClient.resource, 'https://qaqtai.qingtui.com/v2/mcp');
 
       // 切换为自定义并更新本地桩地址
       const updateRes = await fetch(`${baseUrl}/api/config/profiles/${created.profile.id}`, {

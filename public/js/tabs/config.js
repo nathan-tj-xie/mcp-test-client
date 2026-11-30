@@ -173,7 +173,7 @@ export function createConfigTab(container, ctx) {
               </div>
               <div class="field">
                 <label for="cfg-mcpEndpoint">轻推 MCP Server 地址</label>
-                <input id="cfg-mcpEndpoint" name="mcpEndpoint" class="is-mono" type="url" value="${escapeAttr(profile.endpoints.mcpEndpoint)}" placeholder="https://qaqtai.qingtui.com/mcp" />
+                <input id="cfg-mcpEndpoint" name="mcpEndpoint" class="is-mono" type="url" value="${escapeAttr(profile.endpoints.mcpEndpoint)}" placeholder="https://qaqtai.qingtui.com/v2/mcp" />
               </div>
             </div>
 

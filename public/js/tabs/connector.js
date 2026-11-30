@@ -1132,7 +1132,7 @@ function renderOAuthSection({
                 class="is-mono"
                 type="url"
                 value="${escapeAttr(profile.sourceClient.resource || profile.endpoints.mcpEndpoint)}"
-                placeholder="https://qaqtai.qingtui.com/mcp"
+                placeholder="https://qaqtai.qingtui.com/v2/mcp"
               />
             </div>
             <div class="field">

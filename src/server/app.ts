@@ -3,6 +3,7 @@ import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AgentService } from '../agent/service.js';
+import type { TimerScheduler } from '../agent/streamSender.js';
 import { ConfigStore } from '../config/store.js';
 import { ConnectorOAuthService } from '../connector/oauthService.js';
 import { QingtuiMcpClient } from '../mcp/client.js';
@@ -45,6 +46,7 @@ export interface CreateAppOptions {
   stateFilePath?: string;
   socketAdapter?: QingtuiSocketAdapter;
   now?: () => number;
+  timers?: TimerScheduler;
   publicDir?: string;
   maxObservabilityEvents?: number;
 }
@@ -94,6 +96,7 @@ export function createApp(options: CreateAppOptions = {}): AppInstance {
     socketAdapter,
     mcpClient,
     now,
+    timers: options.timers,
   });
   const router = new Router();
 

@@ -8,10 +8,15 @@ import type {
   QingtuiProxyResponse,
   QingtuiTokenUpdate,
 } from '@qingtui/socket-sdk';
+import type { TimerScheduler } from '../../src/agent/streamSender.js';
 import type {
   QingtuiSocketAdapter,
   SocketConnectOptions,
   SocketConnectionState,
+  StreamChunkRequest,
+  StreamChunkResponse,
+  StreamPlaceholderRequest,
+  StreamPlaceholderResponse,
   Unsubscribe,
 } from '../../src/socket/adapter.js';
 
@@ -23,6 +28,8 @@ export class FakeQingtuiSocketAdapter implements QingtuiSocketAdapter {
   readonly connectCalls: SocketConnectOptions[] = [];
   readonly sentMessages: QingtuiOutboundMessage[] = [];
   readonly sentApiRequests: QingtuiApiRequest[] = [];
+  readonly streamPlaceholderCalls: StreamPlaceholderRequest[] = [];
+  readonly streamChunkCalls: StreamChunkRequest[] = [];
   disconnectCount = 0;
   destroyCount = 0;
 
@@ -31,6 +38,14 @@ export class FakeQingtuiSocketAdapter implements QingtuiSocketAdapter {
   initialAccessToken: string | null = 'socket-access-token-initial';
   sendMessageHandler:
     | ((message: QingtuiOutboundMessage) => Promise<QingtuiProxyResponse> | QingtuiProxyResponse)
+    | null = null;
+  streamPlaceholderHandler:
+    | ((
+        request: StreamPlaceholderRequest,
+      ) => Promise<StreamPlaceholderResponse> | StreamPlaceholderResponse)
+    | null = null;
+  sendStreamChunkHandler:
+    | ((request: StreamChunkRequest) => Promise<StreamChunkResponse> | StreamChunkResponse)
     | null = null;
 
   private accessToken: string | null = null;
@@ -120,6 +135,34 @@ export class FakeQingtuiSocketAdapter implements QingtuiSocketAdapter {
   async sendApiRequest(request: QingtuiApiRequest): Promise<QingtuiProxyResponse> {
     this.sentApiRequests.push(structuredClone(request));
     return { success: true, data: {} };
+  }
+
+  async streamPlaceholder(request: StreamPlaceholderRequest): Promise<StreamPlaceholderResponse> {
+    const cloned = structuredClone(request);
+    this.streamPlaceholderCalls.push(cloned);
+    if (this.streamPlaceholderHandler) {
+      return this.streamPlaceholderHandler(cloned);
+    }
+    const streamMsgId = `stream-msg-${this.streamPlaceholderCalls.length}`;
+    return {
+      ok: true,
+      streamMsgId,
+      rawResponse: { success: true, data: { stream_msg_id: streamMsgId } },
+      errorMessage: null,
+    };
+  }
+
+  async sendStreamChunk(request: StreamChunkRequest): Promise<StreamChunkResponse> {
+    const cloned = structuredClone(request);
+    this.streamChunkCalls.push(cloned);
+    if (this.sendStreamChunkHandler) {
+      return this.sendStreamChunkHandler(cloned);
+    }
+    return {
+      ok: true,
+      rawResponse: { success: true, data: { seq: request.seq, status: request.status } },
+      errorMessage: null,
+    };
   }
 
   onStatusChange(listener: (state: SocketConnectionState) => void): Unsubscribe {
@@ -277,4 +320,92 @@ export async function waitForCondition(
     await new Promise((resolve) => setTimeout(resolve, intervalMs));
   }
   throw new Error(`Timed out waiting for condition after ${timeoutMs}ms`);
+}
+
+interface ScheduledFakeTimer {
+  id: number;
+  runAt: number;
+  delayMs: number;
+  callback: () => void;
+}
+
+/**
+ * 确定性虚拟时钟与定时器调度器（供流式 700ms 节流与 15s 保活测试使用）
+ */
+export class FakeClock {
+  private currentTimeMs: number;
+  private nextId = 1;
+  private readonly pending = new Map<number, ScheduledFakeTimer>();
+  readonly scheduledDelays: number[] = [];
+
+  constructor(initialTimeMs = Date.UTC(2026, 4, 1, 12, 0, 0)) {
+    this.currentTimeMs = initialTimeMs;
+  }
+
+  readonly now = (): number => this.currentTimeMs;
+
+  readonly timers: TimerScheduler = {
+    setTimeout: (callback: () => void, delayMs: number): unknown => {
+      const id = this.nextId;
+      this.nextId += 1;
+      const safeDelay = Math.max(0, delayMs);
+      this.scheduledDelays.push(safeDelay);
+      this.pending.set(id, {
+        id,
+        runAt: this.currentTimeMs + safeDelay,
+        delayMs: safeDelay,
+        callback,
+      });
+      return id;
+    },
+    clearTimeout: (handle: unknown): void => {
+      if (typeof handle === 'number') {
+        this.pending.delete(handle);
+      }
+    },
+  };
+
+  pendingTimerCount(): number {
+    return this.pending.size;
+  }
+
+  pendingDelays(): number[] {
+    return [...this.pending.values()]
+      .sort((a, b) => a.runAt - b.runAt || a.id - b.id)
+      .map((entry) => entry.delayMs);
+  }
+
+  async advanceBy(ms: number): Promise<void> {
+    const targetTime = this.currentTimeMs + Math.max(0, ms);
+    while (true) {
+      let nextTimer: ScheduledFakeTimer | null = null;
+      for (const entry of this.pending.values()) {
+        if (entry.runAt <= targetTime) {
+          if (
+            !nextTimer ||
+            entry.runAt < nextTimer.runAt ||
+            (entry.runAt === nextTimer.runAt && entry.id < nextTimer.id)
+          ) {
+            nextTimer = entry;
+          }
+        }
+      }
+      if (!nextTimer) {
+        break;
+      }
+      this.pending.delete(nextTimer.id);
+      this.currentTimeMs = nextTimer.runAt;
+      nextTimer.callback();
+      // 让触发后的异步队列（如串行 sendStreamChunk 后的保活重排）先完成微任务结算
+      await flushMicrotasks();
+    }
+    this.currentTimeMs = targetTime;
+    await flushMicrotasks();
+  }
+}
+
+async function flushMicrotasks(): Promise<void> {
+  for (let i = 0; i < 6; i += 1) {
+    await Promise.resolve();
+  }
 }

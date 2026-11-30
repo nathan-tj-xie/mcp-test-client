@@ -32,6 +32,44 @@ export interface SocketConnectOptions {
 
 export type Unsubscribe = () => void;
 
+/** 单聊流式占位创建请求（chatType 固定为 "5"） */
+export interface StreamPlaceholderRequest {
+  chatType: '5';
+  questionMsgId: string;
+  senderAccountId: string;
+  toUser?: string;
+}
+
+/** 单聊流式占位创建响应 */
+export interface StreamPlaceholderResponse {
+  ok: boolean;
+  streamMsgId: string | null;
+  rawResponse: QingtuiProxyResponse | null;
+  errorMessage: string | null;
+}
+
+/** 轻推流式分片状态码：1=增量/保活，2=正常收尾，5=异常中断 */
+export type QingtuiStreamChunkStatus = 1 | 2 | 5;
+
+/** 单聊流式分片发送请求 */
+export interface StreamChunkRequest {
+  chatType: '5';
+  streamMsgId: string;
+  questionMsgId: string;
+  senderAccountId: string;
+  toUser?: string;
+  delta: string;
+  status: QingtuiStreamChunkStatus;
+  seq: number;
+}
+
+/** 单聊流式分片发送响应 */
+export interface StreamChunkResponse {
+  ok: boolean;
+  rawResponse: QingtuiProxyResponse | null;
+  errorMessage: string | null;
+}
+
 /**
  * 轻推长连接传输边界适配器接口（测试接缝 1）
  * 生产环境薄包装 @qingtui/socket-sdk，测试环境可注入内存假实现。
@@ -45,6 +83,8 @@ export interface QingtuiSocketAdapter {
   getOpenUrl(): string | null;
   sendMessage(message: QingtuiOutboundMessage): Promise<QingtuiProxyResponse>;
   sendApiRequest(request: QingtuiApiRequest): Promise<QingtuiProxyResponse>;
+  streamPlaceholder?(request: StreamPlaceholderRequest): Promise<StreamPlaceholderResponse>;
+  sendStreamChunk?(request: StreamChunkRequest): Promise<StreamChunkResponse>;
   onStatusChange(listener: (state: SocketConnectionState) => void): Unsubscribe;
   onInboundMessage(listener: (message: QingtuiInboundMessage) => void): Unsubscribe;
   onAuthenticated?(listener: (data: QingtuiAuthenticatedData) => void): Unsubscribe;
@@ -230,6 +270,86 @@ export class RealQingtuiSocketAdapter implements QingtuiSocketAdapter {
     return this.client.sendApiRequest(request);
   }
 
+  async streamPlaceholder(request: StreamPlaceholderRequest): Promise<StreamPlaceholderResponse> {
+    const payload: QingtuiOutboundMessage = {
+      type: 'streamPlaceholder',
+      sendType: 'single',
+      message: {
+        chatType: request.chatType,
+        msg_id: request.questionMsgId,
+        account_id: request.senderAccountId,
+        ...(request.toUser ? { to_user: request.toUser } : {}),
+      },
+    };
+
+    try {
+      const response = await this.sendMessage(payload);
+      if (response.success === false) {
+        return {
+          ok: false,
+          streamMsgId: null,
+          rawResponse: response,
+          errorMessage: formatProxyError(response),
+        };
+      }
+      const streamMsgId = extractStreamMsgId(response.data);
+      if (!streamMsgId) {
+        return {
+          ok: false,
+          streamMsgId: null,
+          rawResponse: response,
+          errorMessage: 'streamPlaceholder response missing stream message id',
+        };
+      }
+      return {
+        ok: true,
+        streamMsgId,
+        rawResponse: response,
+        errorMessage: null,
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        streamMsgId: null,
+        rawResponse: null,
+        errorMessage: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
+
+  async sendStreamChunk(request: StreamChunkRequest): Promise<StreamChunkResponse> {
+    const payload: QingtuiOutboundMessage = {
+      type: 'streamChunk',
+      sendType: 'single',
+      message: {
+        chatType: request.chatType,
+        msg_id: request.streamMsgId,
+        ref_msg_id: request.questionMsgId,
+        account_id: request.senderAccountId,
+        ...(request.toUser ? { to_user: request.toUser } : {}),
+        content: request.delta,
+        status: request.status,
+        seq: request.seq,
+      },
+    };
+
+    try {
+      const response = await this.sendMessage(payload);
+      const ok = response.success !== false;
+      return {
+        ok,
+        rawResponse: response,
+        errorMessage: ok ? null : formatProxyError(response),
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        rawResponse: null,
+        errorMessage: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
+
   onStatusChange(listener: (state: SocketConnectionState) => void): Unsubscribe {
     this.statusListeners.add(listener);
     return () => {
@@ -276,4 +396,33 @@ export class RealQingtuiSocketAdapter implements QingtuiSocketAdapter {
       listener(snapshot);
     }
   }
+}
+
+function formatProxyError(response: QingtuiProxyResponse): string {
+  if (response.error?.errmsg) {
+    return response.error.errcode !== undefined
+      ? `${response.error.errmsg} (errcode: ${response.error.errcode})`
+      : response.error.errmsg;
+  }
+  return 'Proxy returned success: false';
+}
+
+function extractStreamMsgId(data: unknown): string | null {
+  if (!data || typeof data !== 'object') return null;
+  const record = data as Record<string, unknown>;
+  const candidates = [
+    record.stream_msg_id,
+    record.streamMsgId,
+    record.msg_id,
+    record.msgId,
+    record.stream_id,
+    record.streamId,
+    record.id,
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string' && candidate.trim()) {
+      return candidate.trim();
+    }
+  }
+  return null;
 }

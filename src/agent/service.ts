@@ -42,6 +42,7 @@ import {
   QingtuiStreamSender,
   type TimerScheduler,
 } from './streamSender.js';
+import { MessageFileResolver } from './messageFiles.js';
 import { VisibilityWhitelistManager, type WhitelistSnapshot } from './whitelist.js';
 
 export type McpTokenSource = 'im_user_token' | 'app_client_credentials';
@@ -127,6 +128,7 @@ export class AgentService {
   private readonly sessions: AgentSessionManager;
   private readonly pendingAuth: PendingAuthManager;
   private readonly whitelist: VisibilityWhitelistManager;
+  private readonly messageFiles: MessageFileResolver;
   private readonly now: () => number;
   private readonly timers: TimerScheduler;
   private readonly activeStreamSenders = new Set<QingtuiStreamSender>();
@@ -159,6 +161,7 @@ export class AgentService {
       observability: this.observability,
       now: this.now,
     });
+    this.messageFiles = new MessageFileResolver({ observability: this.observability });
 
     this.unsubscribes.push(
       this.socketAdapter.onStatusChange((state) => {
@@ -524,6 +527,8 @@ export class AgentService {
         senderId: parsed.senderId,
         channelId: parsed.channelId,
         msgId: parsed.msgId,
+        msgType: parsed.msgType,
+        files: parsed.files,
         hasUserToken: Boolean(parsed.userToken),
         decodedUserToken: decodedInboundToken,
         raw,
@@ -627,9 +632,17 @@ export class AgentService {
     }
 
     const history = this.sessions.getHistory(event.sessionKey);
+    // 图片 / 文件 / 图文消息：凭 file_id 换取下载链接并转换为多模态内容块
+    const userContent = await this.messageFiles.buildUserContent(event.contentItems, {
+      openApiBaseUrl: this.socketAdapter.getOpenUrl() || profile.endpoints.openApiBaseUrl,
+      appid: profile.assistant.appid,
+      appsecret: profile.assistant.appsecret,
+      socketAccessToken: this.socketAdapter.getAccessToken(),
+      correlationId: target.correlationId,
+    });
     const userMessage: ChatMessage = {
       role: 'user',
-      content: event.text,
+      content: userContent.content,
     };
 
     const messages: ChatMessage[] = [];

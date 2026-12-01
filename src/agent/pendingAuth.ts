@@ -159,10 +159,46 @@ export function buildMissingReissuedTokenToolResultContent(
 }
 
 /**
+ * 在已发出授权提示的工具项中查找缺失权限完全覆盖 missing 的一项。
+ * 同一轮模型并行调用多个缺同一权限的工具时，后续工具复用该项的授权链接，不再重复发送授权提示。
+ * missing 为空（服务端未给出缺失权限）或代表项没有授权链接时不合并，避免误把无关授权归并到一起。
+ */
+export function findCoveringAuthItem(
+  notified: PendingAuthToolItem[],
+  missing: string[],
+): PendingAuthToolItem | undefined {
+  if (missing.length === 0) {
+    return undefined;
+  }
+  return notified.find(
+    (item) => Boolean(item.authUrl) && missing.every((p) => item.missingPermissions.includes(p)),
+  );
+}
+
+/**
  * 将 mcp_auth_result 回调事件与挂起上下文中的待授权工具项进行匹配
  * 支持按 request_id、granted_tool_codes、事件内可选 tool_code 精确匹配，支持单轮多工具逐个或一次性授权。
+ * 命中项会连带与其共用同一授权链接的工具项（见 findCoveringAuthItem），一次授权结果同时解决它们。
  */
 export function matchPendingTools(
+  entry: PendingAuthContext,
+  authEvent: ParsedMcpAuthResultEvent,
+): { matched: PendingAuthToolItem[]; fallbackUsed: boolean } {
+  const result = matchPendingToolsDirect(entry, authEvent);
+  if (result.matched.length === 0) {
+    return result;
+  }
+  const linkedUrls = new Set(
+    result.matched.map((item) => item.authUrl).filter((url): url is string => Boolean(url)),
+  );
+  const matched = entry.pendingTools.filter(
+    (item) =>
+      result.matched.includes(item) || (item.authUrl !== null && linkedUrls.has(item.authUrl)),
+  );
+  return { matched, fallbackUsed: result.fallbackUsed };
+}
+
+function matchPendingToolsDirect(
   entry: PendingAuthContext,
   authEvent: ParsedMcpAuthResultEvent,
 ): { matched: PendingAuthToolItem[]; fallbackUsed: boolean } {

@@ -32,6 +32,7 @@ import {
   matchPendingTools,
   PendingAuthManager,
   resolveUserAuthMessage,
+  findCoveringAuthItem,
   type PendingAuthSummary,
   type PendingAuthToolItem,
 } from './pendingAuth.js';
@@ -946,11 +947,20 @@ export class AgentService {
 
           // IM 补授权挂起：识别 USER_NOT_AUTHORIZED，立即将 auth_message 发回原会话并挂起本工具调用
           if (callResult.isError && callResult.errorDetail?.error_code === 'USER_NOT_AUTHORIZED') {
-            const authMessage = resolveUserAuthMessage(callResult.errorDetail);
-            if (streamSender?.isActive()) {
-              deferredAuthMessages.push(authMessage);
+            const missingPermissions = [...callResult.errorDetail.missing_permissions];
+            // 同轮并行调用的工具缺同一权限时只发一条授权提示，后续工具挂到已发出的授权链接上
+            const covering = findCoveringAuthItem(suspendedTools, missingPermissions);
+            let authMessage: string;
+            if (covering) {
+              authMessage = covering.authMessage;
+              this.recordAuthPromptMerged(target.correlationId, toolName, covering, missingPermissions);
             } else {
-              await sendTextReply(this.socketAdapter, this.observability, target, authMessage);
+              authMessage = resolveUserAuthMessage(callResult.errorDetail);
+              if (streamSender?.isActive()) {
+                deferredAuthMessages.push(authMessage);
+              } else {
+                await sendTextReply(this.socketAdapter, this.observability, target, authMessage);
+              }
             }
 
             suspendedTools.push({
@@ -958,10 +968,12 @@ export class AgentService {
               toolName,
               arguments: parsedArgs,
               rawArguments,
-              requestId: extractAuthRequestId(callResult.errorDetail),
-              authUrl: callResult.errorDetail.auth_url,
+              requestId: covering
+                ? covering.requestId
+                : extractAuthRequestId(callResult.errorDetail),
+              authUrl: covering ? covering.authUrl : callResult.errorDetail.auth_url,
               authMessage,
-              missingPermissions: [...callResult.errorDetail.missing_permissions],
+              missingPermissions,
             });
 
             return {
@@ -1322,6 +1334,8 @@ export class AgentService {
         identityMode: entry.identityMode,
       };
 
+      // 重试后仍缺授权、已重新发出授权提示的工具项，供同批后续工具合并提示
+      const reNotified: PendingAuthToolItem[] = [];
       for (const item of matched) {
         // 用户身份重试 MCP 工具：严格不附加群聊 _meta["qingtui/channel_id"]
         const callResult = await this.mcpClient.callTool({
@@ -1372,13 +1386,23 @@ export class AgentService {
         }
 
         if (callResult.isError && callResult.errorDetail?.error_code === 'USER_NOT_AUTHORIZED') {
-          const authMessage = resolveUserAuthMessage(callResult.errorDetail);
-          item.authUrl = callResult.errorDetail.auth_url;
-          item.authMessage = authMessage;
-          item.requestId = extractAuthRequestId(callResult.errorDetail);
-          item.missingPermissions = [...callResult.errorDetail.missing_permissions];
+          const missingPermissions = [...callResult.errorDetail.missing_permissions];
+          const covering = findCoveringAuthItem(reNotified, missingPermissions);
+          item.missingPermissions = missingPermissions;
           this.pendingAuth.refreshExpiry(entry.originalEventId);
-          await sendTextReply(this.socketAdapter, this.observability, entry.target, authMessage);
+          if (covering) {
+            item.authUrl = covering.authUrl;
+            item.authMessage = covering.authMessage;
+            item.requestId = covering.requestId;
+            this.recordAuthPromptMerged(entry.originalEventId, item.toolName, covering, missingPermissions);
+          } else {
+            const authMessage = resolveUserAuthMessage(callResult.errorDetail);
+            item.authUrl = callResult.errorDetail.auth_url;
+            item.authMessage = authMessage;
+            item.requestId = extractAuthRequestId(callResult.errorDetail);
+            await sendTextReply(this.socketAdapter, this.observability, entry.target, authMessage);
+          }
+          reNotified.push(item);
           continue;
         }
 
@@ -1581,6 +1605,28 @@ export class AgentService {
         replyToUser: `获取应用身份令牌失败，无法调用轻推 MCP：${message}`,
       };
     }
+  }
+
+  /** 记录一次授权提示合并：该工具缺失的权限已被同批已发出的授权链接覆盖，未重复发送授权提示 */
+  private recordAuthPromptMerged(
+    correlationId: string | undefined,
+    toolName: string,
+    covering: PendingAuthToolItem,
+    missingPermissions: string[],
+  ): void {
+    this.observability.record({
+      type: 'system',
+      summary: `工具 ${toolName} 缺失的权限已包含在 ${covering.toolName} 的授权链接中，未重复发送授权提示`,
+      correlationId,
+      payload: {
+        authPromptMerged: true,
+        toolName,
+        coveredByToolName: covering.toolName,
+        coveredByToolCallId: covering.toolCallId,
+        authUrl: covering.authUrl,
+        missingPermissions,
+      },
+    });
   }
 
   private handleMcpUnauthorized(

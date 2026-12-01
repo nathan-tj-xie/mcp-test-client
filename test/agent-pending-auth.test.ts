@@ -12,7 +12,11 @@ import {
   waitForCondition,
   type StubHttpServer,
 } from './helpers/agent-fakes.js';
-import { startStubMcpServer, type StubMcpServer } from './helpers/mcp-stub.js';
+import {
+  startStubMcpServer,
+  type StubMcpServer,
+  type StubMcpToolDefinition,
+} from './helpers/mcp-stub.js';
 import { createUnsignedJwt } from './helpers/oauth-stub.js';
 
 describe('测试智能体：IM 补授权挂起与 mcp_auth_result 自动续答', () => {
@@ -1461,6 +1465,185 @@ describe('测试智能体：IM 补授权挂起与 mcp_auth_result 自动续答',
       (socketAdapter.sentMessages[3].message.message as { content: string }).content,
     );
     assert.ok(finalReply.includes('ok-b'));
+
+    const pendingFinal = (await (await fetch(`${baseUrl}/api/agent/pending-auth`)).json()) as {
+      pendingAuthRequests: unknown[];
+    };
+    assert.equal(pendingFinal.pendingAuthRequests.length, 0);
+  });
+
+  it('回归测试：同轮并行调用的多个工具缺同一权限时只发一条授权提示，同意后一并重试续答', async () => {
+    const currentTime = Date.UTC(2026, 11, 1, 0, 50, 41);
+    const initialToken = createUnsignedJwt({
+      sub: 'open_user_dup',
+      identity: 'user',
+      entry: 'im',
+      app_id: 'assistant_auth_01',
+      domain_id: 'domain_01',
+      iat: Math.floor(currentTime / 1000),
+      exp: Math.floor(currentTime / 1000) + 600,
+    });
+    const reissuedToken = createUnsignedJwt({
+      sub: 'open_user_dup',
+      identity: 'user',
+      entry: 'im',
+      app_id: 'assistant_auth_01',
+      domain_id: 'domain_01',
+      scope: 'qt.im.chat.list',
+      iat: Math.floor(currentTime / 1000) + 10,
+      exp: Math.floor(currentTime / 1000) + 610,
+    });
+
+    // 服务端对每次被拒的调用各建一个授权请求，链接和文案各不相同，但缺的是同一个权限
+    const makeTool = (name: string, requestId: string): StubMcpToolDefinition => ({
+      name,
+      description: name,
+      inputSchema: { limit: z.number() },
+      handler: async (_args, ctx) => {
+        if (ctx.authorization === `Bearer ${reissuedToken}`) {
+          return {
+            content: [{ type: 'text', text: JSON.stringify({ tool: name, result: `ok-${name}` }) }],
+          };
+        }
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({
+                error_code: 'USER_NOT_AUTHORIZED',
+                message: 'Missing qt.im.chat.list',
+                missing_permissions: ['qt.im.chat.list'],
+                auth_url: `https://qaqtweb.qingtui.com/ai-assistant/#/permission/${requestId}`,
+                auth_message: `【需要额外授权】查看你加入了哪些群和会话。https://qaqtweb.qingtui.com/ai-assistant/#/permission/${requestId}`,
+                first_auth: false,
+              }),
+            },
+          ],
+        };
+      },
+    });
+    const mcpStub = await startStubMcpServer({
+      tools: [makeTool('im_chat_list', 'req_dup_chat'), makeTool('im_group_list', 'req_dup_group')],
+    });
+    stubServers.push(mcpStub);
+
+    const llmRequests: Array<Array<{ role: string; tool_call_id?: string; content?: string | null }>> = [];
+    const openaiStub = await startStubHttpServer((req, res, bodyText) => {
+      if (req.method === 'POST' && req.url === '/v1/chat/completions') {
+        const parsed = JSON.parse(bodyText) as {
+          model: string;
+          messages: Array<{ role: string; tool_call_id?: string; content?: string | null }>;
+        };
+        llmRequests.push(parsed.messages);
+        const toolMessages = parsed.messages.filter((m) => m.role === 'tool');
+        if (toolMessages.length === 0) {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              id: 'chatcmpl-dup-1',
+              model: parsed.model,
+              choices: [
+                {
+                  index: 0,
+                  finish_reason: 'tool_calls',
+                  message: {
+                    role: 'assistant',
+                    content: null,
+                    tool_calls: [
+                      { id: 'call_dup_chat', type: 'function', function: { name: 'im_chat_list', arguments: '{"limit":10}' } },
+                      { id: 'call_dup_group', type: 'function', function: { name: 'im_group_list', arguments: '{"limit":10}' } },
+                    ],
+                  },
+                },
+              ],
+            }),
+          );
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            id: 'chatcmpl-dup-2',
+            model: parsed.model,
+            choices: [
+              {
+                index: 0,
+                finish_reason: 'stop',
+                message: { role: 'assistant', content: toolMessages.map((m) => String(m.content)).join(' | ') },
+              },
+            ],
+          }),
+        );
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    stubServers.push(openaiStub);
+
+    const { baseUrl, socketAdapter } = await setupConnectedApp({
+      mcpEndpoint: mcpStub.endpoint,
+      llmBaseUrl: `${openaiStub.baseUrl}/v1`,
+      now: () => currentTime,
+    });
+
+    socketAdapter.pushInbound({
+      type: 'event_callback',
+      event_id: 'evt_dup_q1',
+      event: {
+        type: 'app_mention',
+        chat_type: 'group',
+        channel_id: 'ch_dup_01',
+        open_id: 'open_user_dup',
+        msg_id: 'msg_dup_1',
+        text: '列出我最近活跃的群？',
+        user_token: initialToken,
+      },
+    });
+
+    // 等两个工具都挂起并保存挂起上下文后，再检查授权提示条数
+    let pending: Array<{ pendingTools: Array<{ toolName: string; authUrl: string | null }> }> = [];
+    await waitForCondition(async () => {
+      const body = (await (await fetch(`${baseUrl}/api/agent/pending-auth`)).json()) as {
+        pendingAuthRequests: typeof pending;
+      };
+      pending = body.pendingAuthRequests;
+      return pending.length === 1;
+    });
+    assert.equal(socketAdapter.sentMessages.length, 1);
+    assert.match(
+      String((socketAdapter.sentMessages[0].message.message as { content: string }).content),
+      /req_dup_chat/,
+    );
+    assert.deepEqual(
+      pending[0].pendingTools.map((t) => [t.toolName, t.authUrl]),
+      [
+        ['im_chat_list', 'https://qaqtweb.qingtui.com/ai-assistant/#/permission/req_dup_chat'],
+        ['im_group_list', 'https://qaqtweb.qingtui.com/ai-assistant/#/permission/req_dup_chat'],
+      ],
+    );
+
+    // 用户打开唯一的授权链接并同意：两个工具都应用重签令牌重试，然后续答
+    socketAdapter.pushInbound({
+      type: 'event_callback',
+      event_id: 'evt_dup_cb',
+      event: {
+        type: 'mcp_auth_result',
+        event_id: 'evt_dup_q1',
+        request_id: 'req_dup_chat',
+        status: 'APPROVED',
+        granted_permissions: ['qt.im.chat.list'],
+        granted_tool_codes: ['im_chat_list'],
+        user_token: reissuedToken,
+      },
+    });
+    await waitForCondition(() => socketAdapter.sentMessages.length === 2);
+
+    assert.equal(llmRequests.length, 2);
+    const resumedTools = llmRequests[1].filter((m) => m.role === 'tool');
+    assert.deepEqual(resumedTools.map((m) => m.tool_call_id), ['call_dup_chat', 'call_dup_group']);
+    assert.match(String(resumedTools[0].content), /ok-im_chat_list/);
+    assert.match(String(resumedTools[1].content), /ok-im_group_list/);
 
     const pendingFinal = (await (await fetch(`${baseUrl}/api/agent/pending-auth`)).json()) as {
       pendingAuthRequests: unknown[];

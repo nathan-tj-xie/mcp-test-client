@@ -882,7 +882,7 @@ describe('测试智能体：单聊流式回复支持', () => {
     assert.equal(afterRestart.settings.streamingEnabled, true);
   });
 
-  it('回归测试：工具调用轮输出前导文本后进入 suspended / aborted / max_rounds_exceeded 时关闭占位（status=5）并停止全部定时器，不留悬空占位', async () => {
+  it('回归测试：工具调用轮输出前导文本后进入 suspended / aborted / max_rounds_exceeded 时，提示文案经同一占位以 status=2 收尾，不发失败态与额外文本，并停止全部定时器', async () => {
     const baseTime = Date.UTC(2026, 4, 1, 12, 0, 0);
     const userToken = createUnsignedJwt({
       sub: 'open_dangling_stream',
@@ -991,6 +991,16 @@ describe('测试智能体：单聊流式回复支持', () => {
       streamingEnabled: true,
     });
 
+    // 断言某个占位以 status=2 正常收尾、内容包含提示文案，且全程未发送失败态与普通文本
+    const assertSinglePlaceholderMessage = (placeholderId: string, pattern: RegExp): void => {
+      const chunks = socketAdapter.streamChunkCalls.filter((c) => c.streamMsgId === placeholderId);
+      assert.ok(!chunks.some((c) => c.status === 5), `${placeholderId} 不应发送 status=5 失败态`);
+      assert.equal(chunks[chunks.length - 1].status, 2);
+      assert.match(chunks.map((c) => c.delta).join(''), pattern);
+      assert.equal(socketAdapter.sentMessages.length, 0);
+      assert.equal(clock.pendingTimerCount(), 0);
+    };
+
     // === 场景 1：前导文本 + tool_calls -> USER_NOT_AUTHORIZED (suspended) ===
     mcpMode = 'unauthorized_tool';
     socketAdapter.pushInbound({
@@ -1007,19 +1017,27 @@ describe('测试智能体：单聊流式回复支持', () => {
       },
     });
 
-    await waitForCondition(() => socketAdapter.sentMessages.length === 1);
-    assert.equal(socketAdapter.streamPlaceholderCalls.length, 1);
     const suspendPlaceholderId = 'stream-msg-1';
     await waitForCondition(() =>
       socketAdapter.streamChunkCalls.some(
+        (c) => c.streamMsgId === suspendPlaceholderId && c.status === 2,
+      ),
+    );
+    assert.equal(socketAdapter.streamPlaceholderCalls.length, 1);
+    assert.equal(socketAdapter.sentMessages.length, 0);
+    assert.ok(
+      !socketAdapter.streamChunkCalls.some(
         (c) => c.streamMsgId === suspendPlaceholderId && c.status === 5,
       ),
     );
-    assert.equal(clock.pendingTimerCount(), 0);
     assert.match(
-      String((socketAdapter.sentMessages[0].message.message as { content?: string })?.content ?? ''),
+      socketAdapter.streamChunkCalls
+        .filter((c) => c.streamMsgId === suspendPlaceholderId)
+        .map((c) => c.delta)
+        .join(''),
       /授权链接/,
     );
+    assert.equal(clock.pendingTimerCount(), 0);
 
     // === 场景 2：前导文本 + tool_calls -> max_rounds_exceeded ===
     mcpMode = 'ok';
@@ -1037,19 +1055,14 @@ describe('测试智能体：单聊流式回复支持', () => {
       },
     });
 
-    await waitForCondition(() => socketAdapter.sentMessages.length === 2);
-    assert.equal(socketAdapter.streamPlaceholderCalls.length, 2);
     const maxRoundsPlaceholderId = 'stream-msg-2';
     await waitForCondition(() =>
       socketAdapter.streamChunkCalls.some(
-        (c) => c.streamMsgId === maxRoundsPlaceholderId && c.status === 5,
+        (c) => c.streamMsgId === maxRoundsPlaceholderId && c.status === 2,
       ),
     );
-    assert.equal(clock.pendingTimerCount(), 0);
-    assert.match(
-      String((socketAdapter.sentMessages[1].message.message as { content?: string })?.content ?? ''),
-      /最大.*上限|8/,
-    );
+    assert.equal(socketAdapter.streamPlaceholderCalls.length, 2);
+    assertSinglePlaceholderMessage(maxRoundsPlaceholderId, /最大.*上限|8/);
 
     // === 场景 3：前导文本 + tool_calls -> HTTP 401 (aborted) ===
     mcpMode = 'http_401';
@@ -1068,18 +1081,131 @@ describe('测试智能体：单聊流式回复支持', () => {
       },
     });
 
-    await waitForCondition(() => socketAdapter.sentMessages.length === 3);
-    assert.equal(socketAdapter.streamPlaceholderCalls.length, 3);
     const abortPlaceholderId = 'stream-msg-3';
     await waitForCondition(() =>
       socketAdapter.streamChunkCalls.some(
-        (c) => c.streamMsgId === abortPlaceholderId && c.status === 5,
+        (c) => c.streamMsgId === abortPlaceholderId && c.status === 2,
       ),
     );
+    assert.equal(socketAdapter.streamPlaceholderCalls.length, 3);
+    assertSinglePlaceholderMessage(abortPlaceholderId, /401|过期/);
+  });
+
+  it('回归测试：单聊流式占位已创建后触发 USER_NOT_AUTHORIZED，授权提示经同一条流式消息送达并以 status=2 收尾，不再额外发送失败消息与文本消息', async () => {
+    const baseTime = Date.UTC(2026, 4, 1, 12, 0, 0);
+    const userToken = createUnsignedJwt({
+      sub: 'open_single_auth',
+      identity: 'user',
+      entry: 'im',
+      app_id: 'assistant-stream-01',
+      domain_id: 'dom_01',
+      iat: Math.floor(baseTime / 1000),
+      exp: Math.floor(baseTime / 1000) + 600,
+    });
+    const authMessage = '【需要你的授权】点击链接完成授权：https://auth.qa.example.com/approve?req=req-single-1';
+
+    const mcpStub: StubMcpServer = await startStubMcpServer({
+      tools: [
+        {
+          name: 'calendar_read',
+          description: '读取日程',
+          inputSchema: { date: z.string() },
+          handler: async () => ({
+            isError: true,
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify({
+                  error_code: 'USER_NOT_AUTHORIZED',
+                  message: '缺少日程权限',
+                  missing_permissions: ['calendar:read'],
+                  auth_url: 'https://auth.qa.example.com/approve?req=req-single-1',
+                  auth_message: authMessage,
+                }),
+              },
+            ],
+          }),
+        },
+      ],
+    });
+    stubServers.push(mcpStub);
+
+    const openaiStub: StubHttpServer = await startStubHttpServer((req, res) => {
+      if (req.method === 'POST' && req.url === '/v1/chat/completions') {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+        res.write(
+          `data: ${JSON.stringify({
+            id: 'chatcmpl-single-auth',
+            model: 'gpt-stream-test',
+            choices: [{ index: 0, delta: { content: '我先帮您查询一下...' }, finish_reason: null }],
+          })}\n\n`,
+        );
+        res.write(
+          `data: ${JSON.stringify({
+            id: 'chatcmpl-single-auth',
+            model: 'gpt-stream-test',
+            choices: [
+              {
+                index: 0,
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: 'call_single_auth_1',
+                      type: 'function',
+                      function: { name: 'calendar_read', arguments: '{"date":"2026-05-01"}' },
+                    },
+                  ],
+                },
+                finish_reason: 'tool_calls',
+              },
+            ],
+          })}\n\n`,
+        );
+        res.write('data: [DONE]\n\n');
+        res.end();
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    stubServers.push(openaiStub);
+
+    const { baseUrl, socketAdapter, clock } = await setupConnectedAgent({
+      openaiBaseUrl: `${openaiStub.baseUrl}/v1`,
+      mcpEndpoint: mcpStub.endpoint,
+      streamingEnabled: true,
+    });
+
+    socketAdapter.pushInbound({
+      type: 'event_callback',
+      event_id: 'evt-single-auth',
+      event: {
+        type: 'message',
+        chat_type: 'single',
+        open_id: 'open_single_auth',
+        account_id: 'acc_single_auth',
+        msg_id: 'msg-single-auth',
+        user_token: userToken,
+        text: '查一下日程',
+      },
+    });
+
+    await waitForCondition(() => socketAdapter.streamChunkCalls.some((c) => c.status === 2 || c.status === 5));
+    await waitForCondition(async () => {
+      const status = (await (await fetch(`${baseUrl}/api/agent/status`)).json()) as {
+        pendingAuthRequests: unknown[];
+      };
+      return status.pendingAuthRequests.length === 1;
+    });
+
+    // 只产生一条消息：流式占位，不额外发送普通文本
+    assert.equal(socketAdapter.streamPlaceholderCalls.length, 1);
+    assert.equal(socketAdapter.sentMessages.length, 0);
+    assert.ok(!socketAdapter.streamChunkCalls.some((c) => c.status === 5), '不应发送 status=5 失败态');
+    const statuses = socketAdapter.streamChunkCalls.map((c) => c.status);
+    assert.equal(statuses[statuses.length - 1], 2);
+    const delivered = socketAdapter.streamChunkCalls.map((c) => c.delta).join('');
+    assert.ok(delivered.includes(authMessage), `流式内容应包含授权提示，实际：${delivered}`);
     assert.equal(clock.pendingTimerCount(), 0);
-    assert.match(
-      String((socketAdapter.sentMessages[2].message.message as { content?: string })?.content ?? ''),
-      /401|过期/,
-    );
   });
 });

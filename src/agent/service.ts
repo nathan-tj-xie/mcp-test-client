@@ -642,7 +642,6 @@ export class AgentService {
     messages.push(...history, userMessage);
 
     const mcpEndpoint = profile.endpoints.mcpEndpoint.trim();
-    const identityMode = profile.agentSettings.identityMode;
     let mcpAuth: ResolvedMcpInvocationAuth | null = null;
     let openAiTools: OpenAiToolDefinition[] = [];
 
@@ -769,6 +768,8 @@ export class AgentService {
 
     const maxRounds = Math.max(1, DEFAULT_MAX_TOOL_ROUNDS - roundsAlreadyUsed);
     const suspendedTools: PendingAuthToolItem[] = [];
+    // 流式占位已创建时暂存授权提示，挂起后写入同一条流式消息，避免占位以失败态收尾并另发一条文本
+    const deferredAuthMessages: string[] = [];
 
     const streamEligibility = checkSingleChatStreamEligibility(
       profile.agentSettings.streamingEnabled,
@@ -946,7 +947,11 @@ export class AgentService {
           // IM 补授权挂起：识别 USER_NOT_AUTHORIZED，立即将 auth_message 发回原会话并挂起本工具调用
           if (callResult.isError && callResult.errorDetail?.error_code === 'USER_NOT_AUTHORIZED') {
             const authMessage = resolveUserAuthMessage(callResult.errorDetail);
-            await sendTextReply(this.socketAdapter, this.observability, target, authMessage);
+            if (streamSender?.isActive()) {
+              deferredAuthMessages.push(authMessage);
+            } else {
+              await sendTextReply(this.socketAdapter, this.observability, target, authMessage);
+            }
 
             suspendedTools.push({
               toolCallId: toolCall.id,
@@ -977,7 +982,9 @@ export class AgentService {
       });
 
       if (loopResult.status === 'suspended' && suspendedTools.length > 0) {
-        if (streamSender?.isActive()) {
+        if (deferredAuthMessages.length > 0 && streamSender) {
+          await this.deliverTextsViaOpenStream(streamSender, target, deferredAuthMessages);
+        } else if (streamSender?.isActive()) {
           await streamSender.abortWithError('suspended_pending_user_auth');
         }
 
@@ -1053,18 +1060,11 @@ export class AgentService {
         if (finishResult.shouldFallbackToText) {
           await sendTextReply(this.socketAdapter, this.observability, target, replyText);
         }
+      } else if (streamSender?.isActive()) {
+        // 中止（如 MCP 401）或超出最大轮数时占位已打开：提示文案写入同一占位正常收尾，避免失败态加额外文本两条消息
+        await this.deliverTextsViaOpenStream(streamSender, target, [replyText]);
       } else {
-        if (streamSender) {
-          if (streamSender.isActive()) {
-            const abortReason =
-              loopResult.status === 'aborted'
-                ? loopResult.abortReason ?? 'tool_loop_aborted'
-                : loopResult.status;
-            await streamSender.abortWithError(abortReason);
-          } else {
-            streamSender.dispose();
-          }
-        }
+        streamSender?.dispose();
         await sendTextReply(this.socketAdapter, this.observability, target, replyText);
       }
     } catch (error) {
@@ -1480,6 +1480,25 @@ export class AgentService {
         roundsAlreadyUsed: entry.roundsUsed,
         resumedFromPendingAuth: true,
       });
+    }
+  }
+
+  /**
+   * 将提示文案（授权提示、中止或超出轮数说明）追加到已打开的流式占位并以 status=2 收尾；
+   * 流式未能送达时回退逐条普通文本回复，保证提示一定送达。
+   */
+  private async deliverTextsViaOpenStream(
+    streamSender: QingtuiStreamSender,
+    target: ReplyTarget,
+    texts: string[],
+  ): Promise<void> {
+    const separator = streamSender.getAccumulatedText().trim().length > 0 ? '\n\n' : '';
+    await streamSender.pushDelta(separator + texts.join('\n\n'));
+    const finishResult = await streamSender.finish();
+    if (finishResult.shouldFallbackToText) {
+      for (const text of texts) {
+        await sendTextReply(this.socketAdapter, this.observability, target, text);
+      }
     }
   }
 

@@ -721,7 +721,7 @@ export function createConnectorTab(container, ctx) {
       } else if (Array.isArray(res.authLinks) && res.authLinks.length > 0) {
         ctx.toast('本轮工具调用需要用户补授权，请点击对话内的授权链接完成确认', true);
       } else if (res.status === 'max_rounds_exceeded') {
-        ctx.toast('已达到单次提问最大 8 轮工具调用上限', true);
+        ctx.toast('已达到单次提问最大 20 轮工具调用上限', true);
       } else if (!res.ok) {
         ctx.toast(`本轮对话未完成：${res.errorCode || '请查看消息提示'}`, true);
       }
@@ -2063,7 +2063,7 @@ function renderWebChatSection({
               <div class="connector-chat-empty">
                 <h4>使用连接器用户身份令牌开始网页对话</h4>
                 <p>
-                  每轮对话自动拉取轻推 MCP Server（<code>${escapeHtml(effectiveMcpEndpoint || '未配置')}</code>）的工具定义并执行最多 8 轮 OpenAI 工具调用循环；触发缺授权（<code>USER_NOT_AUTHORIZED</code>）时将直接在气泡内呈现可点击授权链接。
+                  每轮对话自动拉取轻推 MCP Server（<code>${escapeHtml(effectiveMcpEndpoint || '未配置')}</code>）的工具定义并执行最多 20 轮 OpenAI 工具调用循环；触发缺授权（<code>USER_NOT_AUTHORIZED</code>）时将直接在气泡内呈现可点击授权链接。
                 </p>
                 ${
                   canSend

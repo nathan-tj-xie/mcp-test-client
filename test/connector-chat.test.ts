@@ -479,7 +479,7 @@ describe('连接器测试台：接入 OpenAI 模型的网页对话测试', () =>
     );
   });
 
-  it('遇到 USER_NOT_AUTHORIZED 时在对话返回中透传可点击授权链接，外部补授权后继续对话重试成功，并强制遵守最大 8 轮工具调用上限', async () => {
+  it('遇到 USER_NOT_AUTHORIZED 时在对话返回中透传可点击授权链接，外部补授权后继续对话重试成功，并强制遵守最大 20 轮工具调用上限', async () => {
     const currentTime = Date.UTC(2026, 7, 1, 11, 0, 0);
     let externalAuthGranted = false;
 
@@ -727,7 +727,7 @@ describe('连接器测试台：接入 OpenAI 模型的网页对话测试', () =>
     assert.equal(body2.toolCalls[0].errorCode, null);
     assert.deepEqual(body2.authLinks, []);
 
-    // 3. 验证最大 8 轮工具调用循环上限
+    // 3. 验证最大 20 轮工具调用循环上限
     const loopRes = await fetch(`${baseUrl}/api/connector/chat/messages`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -743,11 +743,11 @@ describe('连接器测试台：接入 OpenAI 模型的网页对话测试', () =>
       toolCalls: unknown[];
     };
     assert.equal(loopBody.status, 'max_rounds_exceeded');
-    assert.equal(loopBody.roundsUsed, 8);
+    assert.equal(loopBody.roundsUsed, 20);
     assert.equal(loopBody.errorCode, 'MAX_TOOL_ROUNDS_EXCEEDED');
-    assert.equal(loopBody.toolCalls.length, 8);
-    assert.equal(infiniteLoopCallCount, 8);
-    assert.match(loopBody.replyText, /8 轮/);
+    assert.equal(loopBody.toolCalls.length, 20);
+    assert.equal(infiniteLoopCallCount, 20);
+    assert.match(loopBody.replyText, /20 轮/);
   });
 
   it('未完成 OAuth 授权返回清晰引导错误；关闭自动刷新遇 HTTP 401 优雅提示且不污染模型历史，开启自动刷新后自动续期成功', async () => {

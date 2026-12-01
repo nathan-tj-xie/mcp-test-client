@@ -39,7 +39,7 @@ export interface ConnectorChatServiceOptions {
 
 /**
  * 连接器测试台网页对话服务
- * 复用共享 OpenAI 兼容模型配置与 8 轮工具调用循环，使用当前连接器用户身份令牌调用轻推 MCP Server，
+ * 复用共享 OpenAI 兼容模型配置与 20 轮工具调用循环，使用当前连接器用户身份令牌调用轻推 MCP Server，
  * 维护独立于 IM 会话的内存对话历史（最多 20 轮），并将全链路模型与 MCP 调用写入实时观测面板。
  */
 export class ConnectorChatService {
@@ -480,7 +480,7 @@ export class ConnectorChatService {
           isUnauthorized: false,
           errorCode: 'MAX_TOOL_ROUNDS_EXCEEDED',
           wwwAuthenticate: null,
-          hint: '模型连续调用工具已达到最大 8 轮上限，请尝试缩小问题范围或更换提示词。',
+          hint: '模型连续调用工具已达到最大 20 轮上限，请尝试缩小问题范围或更换提示词。',
           userMessage,
           excludeFromLlm: true,
         });

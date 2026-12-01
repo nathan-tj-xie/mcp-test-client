@@ -600,7 +600,7 @@ describe('测试智能体：轻推 MCP 工具调用与身份模式切换', () =>
     assert.ok(groupAppMcpEvent, '观测面板应记录群聊应用身份透传的 _meta["qingtui/channel_id"]');
   });
 
-  it('支持多轮 OpenAI 组合工具调用并在异常模型连续返回 tool_calls 时严格于第 8 轮中止', async () => {
+  it('支持多轮 OpenAI 组合工具调用并在异常模型连续返回 tool_calls 时严格于第 20 轮中止', async () => {
     const baseTime = Date.UTC(2026, 4, 1, 12, 0, 0);
     const userToken = createUnsignedJwt({
       sub: 'open_user_loop',
@@ -812,7 +812,7 @@ describe('测试智能体：轻推 MCP 工具调用与身份模式切换', () =>
       ),
     );
 
-    // 2. 死循环模型每轮都返回 tool_calls -> 严格上限 8 轮中止并记录观测事件
+    // 2. 死循环模型每轮都返回 tool_calls -> 严格上限 20 轮中止并记录观测事件
     mode = 'infinite_loop';
     const toolCountBeforeInf = mcpStub.toolCalls.length;
     socketAdapter.pushInbound({
@@ -828,12 +828,12 @@ describe('测试智能体：轻推 MCP 工具调用与身份模式切换', () =>
     });
     await waitForCondition(() => socketAdapter.sentMessages.length === 2);
 
-    assert.equal(loopLlmCalls, 8);
-    assert.equal(mcpStub.toolCalls.length - toolCountBeforeInf, 8);
+    assert.equal(loopLlmCalls, 20);
+    assert.equal(mcpStub.toolCalls.length - toolCountBeforeInf, 20);
     const limitReply = String(
       (socketAdapter.sentMessages[1].message.message as { content: string }).content,
     );
-    assert.ok(limitReply.includes('8'));
+    assert.ok(limitReply.includes('20'));
 
     const llmEventsBody = (await (
       await fetch(`${baseUrl}/api/events/history?type=llm`)

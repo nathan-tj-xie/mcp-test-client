@@ -184,7 +184,7 @@ export function createAgentTab(container, ctx) {
                 </span>
               </div>
               <p class="agent-subtitle">
-                以当前激活方案的助理凭证接入轻推消息代理，接收单聊与群聊 @助理 消息，结合轻推 MCP 工具与共享大模型执行多轮对话（上限 8 轮）。
+                以当前激活方案的助理凭证接入轻推消息代理，接收单聊与群聊 @助理 消息，结合轻推 MCP 工具与共享大模型执行多轮对话（上限 20 轮）。
               </p>
             </div>
             <div class="agent-head-actions">

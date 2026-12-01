@@ -9,7 +9,7 @@ import type {
   OpenAiToolDefinition,
 } from './types.js';
 
-export const DEFAULT_MAX_TOOL_ROUNDS = 8;
+export const DEFAULT_MAX_TOOL_ROUNDS = 20;
 
 export interface ToolCallTraceEntry {
   round: number;
@@ -93,7 +93,7 @@ export interface ToolCallingLoopResult {
 }
 
 /**
- * 共享 OpenAI 多轮工具调用循环引擎（默认上限 8 轮）
+ * 共享 OpenAI 多轮工具调用循环引擎（默认上限 20 轮）
  * 供测试智能体、IM 补授权续答、单聊流式回复与连接器测试台网页对话共同复用。
  */
 export async function runToolCallingLoop(

@@ -11,10 +11,16 @@ const DOWNLOAD_URL_PATH = '/team/file/message/download/url';
 /** 文件级错误码：参数非法、不存在、无权限、禁止下载，均不重试也不切换令牌 */
 const FILE_LEVEL_ERROR_CODES = new Set([7030001, 7030021, 7030022, 7030023]);
 const RETRYABLE_ERROR_CODE = 7030024;
+/**
+ * 应用级权限错误：同一 appid 换哪种令牌结果都一样，不回退 /v1/token。
+ * 服务端会把内部码 7030016 映射成对外码 50401（unauthorized）返回，两种都要识别。
+ */
+const APP_PERMISSION_ERROR_CODES = new Set([7030016, 50401]);
 
 const ERROR_CODE_HINTS: Record<number, string> = {
   7030001: '参数非法',
   7030016: '应用未开通「获取消息文件下载地址」接口权限',
+  50401: '应用未开通「获取消息文件下载地址」接口权限（服务端 7030016 映射为 50401）',
   7030021: '文件不存在或已删除',
   7030022: '无该文件访问权限',
   7030023: '发送方设置了不允许下载',
@@ -146,7 +152,11 @@ export class MessageFileResolver {
         const info = await this.requestWithRetry(baseUrl, socketToken, fileId);
         return { info, tokenSource: 'socket' };
       } catch (error) {
-        if (error instanceof MessageFileApiError && error.code !== null && FILE_LEVEL_ERROR_CODES.has(error.code)) {
+        if (
+          error instanceof MessageFileApiError &&
+          error.code !== null &&
+          (FILE_LEVEL_ERROR_CODES.has(error.code) || APP_PERMISSION_ERROR_CODES.has(error.code))
+        ) {
           throw error;
         }
         socketError = error;
@@ -305,14 +315,20 @@ async function requestDownloadUrl(baseUrl: string, token: string, fileId: string
   url.searchParams.set('file_id', fileId);
   const response = await fetch(url);
   const text = await response.text();
-  if (!response.ok) {
+  // 服务端业务错误可能以 HTTP 500 返回，先尝试从响应体解析错误码
+  const errorBody = response.ok ? null : tryParseJsonObject(text);
+  const errorBodyCode = errorBody ? readBusinessCode(errorBody) : 0;
+  if (!response.ok && errorBodyCode === 0) {
     throw new MessageFileApiError(`${DOWNLOAD_URL_PATH} HTTP ${response.status}: ${text.slice(0, 200)}`, null);
   }
-  const body = parseJsonObject(text, DOWNLOAD_URL_PATH);
-  const code = typeof body.code === 'number' ? body.code : typeof body.errcode === 'number' ? body.errcode : 0;
+  const body = errorBody ?? parseJsonObject(text, DOWNLOAD_URL_PATH);
+  const code = readBusinessCode(body);
   if (code !== 0) {
-    const message = asNonEmptyString(body.message) ?? asNonEmptyString(body.errmsg) ?? ERROR_CODE_HINTS[code] ?? 'unknown error';
-    throw new MessageFileApiError(`${DOWNLOAD_URL_PATH} code=${code}: ${message}`, code);
+    const hint = ERROR_CODE_HINTS[code];
+    const message = asNonEmptyString(body.message) ?? asNonEmptyString(body.errmsg) ?? hint ?? 'unknown error';
+    const status = response.ok ? '' : ` HTTP ${response.status}`;
+    const suffix = hint && hint !== message ? `（${hint}）` : '';
+    throw new MessageFileApiError(`${DOWNLOAD_URL_PATH}${status} code=${code}: ${message}${suffix}`, code);
   }
   const data = asRecord(body.data);
   const downloadUrl = asNonEmptyString(data?.download_url);
@@ -401,4 +417,18 @@ function asNonEmptyString(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : null;
+}
+
+function readBusinessCode(body: Record<string, unknown>): number {
+  if (typeof body.code === 'number') return body.code;
+  if (typeof body.errcode === 'number') return body.errcode;
+  return 0;
+}
+
+function tryParseJsonObject(text: string): Record<string, unknown> | null {
+  try {
+    return asRecord(JSON.parse(text));
+  } catch {
+    return null;
+  }
 }

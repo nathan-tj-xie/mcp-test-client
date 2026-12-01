@@ -5,6 +5,8 @@ import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import { createApp, type AppInstance } from '../src/server/app.js';
 import type { ObservabilityEvent } from '../src/observability/types.js';
+import { ObservabilityBus } from '../src/observability/bus.js';
+import { MessageFileResolver } from '../src/agent/messageFiles.js';
 import {
   FakeQingtuiSocketAdapter,
   startStubHttpServer,
@@ -233,5 +235,44 @@ describe('测试智能体：读取用户发送的图片与文件', () => {
     assert.deepEqual(statuses, ['inlined_image', 'inlined_text', 'inlined_image', 'metadata_only', 'failed', 'inlined_image']);
     const failed = fileEvents.find((e) => (e.payload as { status: string }).status === 'failed');
     assert.equal((failed?.payload as { errorCode: number }).errorCode, 7030022);
+  });
+
+  it('应用未开通接口权限时（HTTP 500 + 50401）解析出错误码与提示，且不回退 /v1/token', async () => {
+    const tokenRequests: string[] = [];
+    let downloadUrlCalls = 0;
+    const stub = await startStubHttpServer((req, res) => {
+      const url = new URL(req.url ?? '/', 'http://stub');
+      if (url.pathname === '/v1/token') {
+        tokenRequests.push(url.searchParams.get('appid') ?? '');
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ errcode: 0, access_token: 'fallback-token' }));
+        return;
+      }
+      if (url.pathname === '/team/file/message/download/url') {
+        downloadUrlCalls += 1;
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ code: 50401, message: 'unauthorized', errcode: 50401, errmsg: 'unauthorized' }));
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    stubServers.push(stub);
+
+    const observability = new ObservabilityBus();
+    const resolver = new MessageFileResolver({ observability, retryDelayMs: 0 });
+    const result = await resolver.buildUserContent(
+      [{ type: 'file', file: { fileId: 'c71bf581e05f486b96d92bdc35e54187', kind: 'image', name: 'shot.png', contentType: 'image/png', size: 5683, width: null, height: null } }],
+      { openApiBaseUrl: stub.baseUrl, appid: 'assistant-files', appsecret: 'secret-files', socketAccessToken: 'socket-token' },
+    );
+
+    const [outcome] = result.outcomes;
+    assert.equal(outcome.status, 'failed');
+    assert.equal(outcome.errorCode, 50401);
+    assert.equal(outcome.tokenSource, null);
+    assert.match(outcome.error ?? '', /HTTP 500 code=50401: unauthorized（应用未开通「获取消息文件下载地址」接口权限/);
+    assert.ok(Array.isArray(result.content));
+    assert.match((result.content[0] as { text?: string }).text ?? '', /获取失败：应用未开通「获取消息文件下载地址」接口权限/);
+    assert.equal(downloadUrlCalls, 1);
+    assert.deepEqual(tokenRequests, []);
   });
 });
